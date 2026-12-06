@@ -161,10 +161,10 @@ uv run python scripts/eval_policy.py --full-dof --cmd-vx 0.5 --head-yaw 0.5 --he
 
 Training uses **MuJoCo Playground (`MjxEnv`)**, **MJX (`impl="jax"`)**, and **Brax PPO** on free Google Colab **T4 GPU** runtimes with crash-safe **Google Drive checkpointing & auto-resume**:
 - **Action / Observation Space:** `17` actions (`12` leg + `1` waist yaw + `2` shoulder pitch + `2` coupled elbow actions driving `21` active physical hinge joints with calibrated closed-loop PD gains) and `70`-dim heading-frame observations (`ang_vel`, `gravity`, `cmd`, `q_rel`, `dq`, `last_act`, `phase_sin_cos`).
-- **Matched Fast Training XML (`models/gundam_rx78_rl_train.xml`):** Fuses the `61` welded rigid sub-links into the `23` movable bodies via exact Steiner's theorem and uses lightweight left-vs-right leg capsule self-collisions + floor spheres so `4096` parallel environments run efficiently on a single T4 GPU.
+- **Matched Fast Training XML (`models/gundam_rx78_rl_train.xml`):** Fuses the `61` welded rigid sub-links into the `23` movable bodies via exact Steiner's theorem and uses lightweight foot box-to-box, leg, and arm self-collisions + upper-body spheres so `4096` parallel environments run efficiently on a single T4 GPU.
 - **Notebooks:**
   - `notebooks/train_walk_mjx.ipynb` — `v3` training from scratch (`RUN_NAME = "gundam_v3_walk_17act"`).
-  - `notebooks/train_walk_mjx_v4.ipynb` — `v4` fine-tuning warm-started directly from git-tracked `pretrained/gundam_v3_walk_17act.npz` (adds leg capsule self-collisions, one-sided lateral foot clearance, upright anti-lean posture, contralateral arm swing, sharper yaw tracking, and automatic `runtime.unassign()` disconnect at completion).
+  - `notebooks/train_walk_mjx_v4.ipynb` — `v4` fine-tuning warm-started directly from git-tracked `pretrained/gundam_v3_walk_17act.npz` (adds foot box-to-box, leg, and arm self-collisions, one-sided lateral foot clearance, upright anti-lean posture, contralateral arm swing, sharper yaw tracking, and automatic `runtime.unassign()` disconnect at completion).
 
 Launch `v4` directly in Colab:
 `https://colab.research.google.com/github/yzhao334/Gundam_Sim/blob/main/notebooks/train_walk_mjx_v4.ipynb`

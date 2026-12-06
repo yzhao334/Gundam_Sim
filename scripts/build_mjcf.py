@@ -640,7 +640,7 @@ def build_rl_models(
                 "ls_iterations": "6",
             },
         )
-        ET.SubElement(mj, "size", {"njmax": "250" if full_dof else "160", "nconmax": "80" if full_dof else "60"})
+        ET.SubElement(mj, "size", {"njmax": "256", "nconmax": "96"})
 
         default_el = ET.SubElement(mj, "default")
         if include_visuals:
@@ -729,16 +729,15 @@ def build_rl_models(
                     for mid, mat_name in submeshes:
                         ET.SubElement(body_el, "geom", {"class": "visual", "mesh": mid, "material": mat_name})
 
-            # Collision geometry: identical across rl_train, rl_eval, and rl_full_eval.
-            # floor is (1, 0), so only geoms with (conaffinity & 1) hit the floor;
-            # left leg uses bit 1 (2) and right leg uses bit 2 (4) for leg-leg self-collision only.
+            # Collision geometry: matched across rl_train, rl_eval, and rl_full_eval.
+            # Bitmask: floor=1, L_leg=2, R_leg=4, upper=8, L_arm=16, R_arm=32, thighs=64.
             if lname in ("rx78_Null_041_link", "rx78_Null_091_link"):
                 is_left = lname == "rx78_Null_041_link"
-                self_ct, self_ca = ("2", "4") if is_left else ("4", "2")
-                self_name = "l_foot_self_col" if is_left else "r_foot_self_col"
                 bb_min, bb_max = combined_foot_bounds[lname]
                 center = 0.5 * (bb_min + bb_max) * length_scale
                 half = np.maximum(0.5 * (bb_max - bb_min) * length_scale, 0.002)
+                # Keep full length & height; inset lateral half-width slightly for clean 8 mm home gap.
+                half[1] = min(float(half[1]), 0.108 * l_ratio)
                 ET.SubElement(
                     body_el,
                     "geom",
@@ -748,21 +747,8 @@ def build_rl_models(
                         "type": "box",
                         "pos": fmt_vec(center),
                         "size": fmt_vec(half),
-                        "contype": "0",
-                        "conaffinity": "1",
-                    },
-                )
-                ET.SubElement(
-                    body_el,
-                    "geom",
-                    {
-                        "class": "collision",
-                        "name": self_name,
-                        "type": "capsule",
-                        "fromto": fmt_vec(np.array([-0.12, 0.0, 0.01, 0.16, 0.0, 0.01]) * l_ratio),
-                        "size": f"{0.092 * l_ratio:.6g}",
-                        "contype": self_ct,
-                        "conaffinity": self_ca,
+                        "contype": "2" if is_left else "4",
+                        "conaffinity": "5" if is_left else "3",
                     },
                 )
             elif lname in ("rx78_Null_038_link", "rx78_Null_088_link"):
@@ -791,7 +777,7 @@ def build_rl_models(
                         "type": "capsule",
                         "fromto": fmt_vec(np.array([0.0, 0.0, -0.04, 0.0, 0.0, -0.24]) * l_ratio),
                         "size": f"{0.072 * l_ratio:.6g}",
-                        "contype": "2" if is_left else "4",
+                        "contype": "66" if is_left else "68",
                         "conaffinity": "5" if is_left else "3",
                     },
                 )
@@ -805,7 +791,7 @@ def build_rl_models(
                         "type": "sphere",
                         "pos": fmt_vec(np.array([0.0, -0.013, -0.05]) * l_ratio),
                         "size": f"{0.14 * l_ratio:.6g}",
-                        "contype": "0",
+                        "contype": "8",
                         "conaffinity": "1",
                     },
                 )
@@ -819,7 +805,7 @@ def build_rl_models(
                         "type": "sphere",
                         "pos": fmt_vec(np.array([0.0, -0.01, 0.271]) * l_ratio),
                         "size": f"{0.16 * l_ratio:.6g}",
-                        "contype": "0",
+                        "contype": "8",
                         "conaffinity": "1",
                     },
                 )
@@ -832,10 +818,36 @@ def build_rl_models(
                         "type": "sphere",
                         "pos": fmt_vec(np.array([0.0, 0.023, 0.493]) * l_ratio),
                         "size": f"{0.105 * l_ratio:.6g}",
-                        "contype": "0",
+                        "contype": "8",
                         "conaffinity": "1",
                     },
                 )
+            else:
+                arm_caps = {
+                    "rx78_Null_066_link": ("l_forearm_col", [-0.01, 0.0, -0.05, -0.02, 0.0, -0.32], 0.058, "16", "105"),
+                    "rx78_Null_053_link": ("r_forearm_col", [0.01, 0.0, -0.05, 0.02, 0.0, -0.32], 0.058, "32", "89"),
+                }
+                if full_dof:
+                    arm_caps["rx78_Null_002_link"] = ("l_upper_arm_col", [0.024, 0.0, 0.085, 0.0, 0.0, -0.134], 0.060, "16", "41")
+                    arm_caps["rx78_Null_051_link"] = ("r_upper_arm_col", [-0.024, 0.0, 0.085, 0.0, 0.0, -0.134], 0.060, "32", "25")
+                else:
+                    arm_caps["rx78_Null_004_link"] = ("l_upper_arm_col", [0.11, 0.0, 0.03, 0.125, 0.0, -0.19], 0.060, "16", "41")
+                    arm_caps["rx78_Null_049_link"] = ("r_upper_arm_col", [-0.11, 0.0, 0.03, -0.125, 0.0, -0.19], 0.060, "32", "25")
+                if lname in arm_caps:
+                    cap_name, cap_ft, cap_r, cap_ct, cap_ca = arm_caps[lname]
+                    ET.SubElement(
+                        body_el,
+                        "geom",
+                        {
+                            "class": "collision",
+                            "name": cap_name,
+                            "type": "capsule",
+                            "fromto": fmt_vec(np.array(cap_ft) * l_ratio),
+                            "size": f"{cap_r * l_ratio:.6g}",
+                            "contype": cap_ct,
+                            "conaffinity": cap_ca,
+                        },
+                    )
 
             return inertial_el
 

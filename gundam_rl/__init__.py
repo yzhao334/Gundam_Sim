@@ -15,6 +15,7 @@ from gundam_rl.config import (
     PolicyNP,
     action_to_ctrl_np,
     compute_obs_np,
+    pelvis_to_heading_np,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "action_to_ctrl_np",
     "compute_obs_np",
     "patch_jax_for_brax",
+    "pelvis_to_heading_np",
 ]

@@ -151,6 +151,11 @@ def quat_rotate_inv_np(quat_wxyz: np.ndarray, vec: np.ndarray) -> np.ndarray:
     )
 
 
+def pelvis_to_heading_np(vec_pelvis: np.ndarray) -> np.ndarray:
+    """Map pelvis-local vector to robot heading frame (+X forward, +Y left, +Z up)."""
+    return np.array([-vec_pelvis[1], vec_pelvis[0], vec_pelvis[2]], dtype=np.float32)
+
+
 def compute_obs_np(
     pelvis_quat: np.ndarray,
     ang_vel_local: np.ndarray,
@@ -161,12 +166,15 @@ def compute_obs_np(
     phase: float,
 ) -> np.ndarray:
     """Construct the 70-dim observation vector matching GundamWalkEnv."""
-    grav_local = quat_rotate_inv_np(pelvis_quat, np.array([0.0, 0.0, -1.0], dtype=np.float32))
+    ang_vel_heading = pelvis_to_heading_np(np.asarray(ang_vel_local, dtype=np.float32))
+    grav_heading = pelvis_to_heading_np(
+        quat_rotate_inv_np(pelvis_quat, np.array([0.0, 0.0, -1.0], dtype=np.float32))
+    )
     phase_vec = np.array([math.sin(2.0 * math.pi * phase), math.cos(2.0 * math.pi * phase)], dtype=np.float32)
     return np.concatenate(
         [
-            np.asarray(ang_vel_local, dtype=np.float32),
-            np.asarray(grav_local, dtype=np.float32),
+            ang_vel_heading,
+            grav_heading,
             np.asarray(cmd, dtype=np.float32),
             (np.asarray(q_joints, dtype=np.float32) - Q_DEFAULT),
             np.asarray(dq_joints, dtype=np.float32),
@@ -185,9 +193,7 @@ def action_to_ctrl_np(action: np.ndarray) -> np.ndarray:
 
 def _activate(x: np.ndarray, name: str) -> np.ndarray:
     if name == "swish":
-        # Numerically stable sigmoid * x
-        sig = np.where(x >= 0.0, 1.0 / (1.0 + np.exp(-x)), np.exp(x) / (1.0 + np.exp(x)))
-        return x * sig
+        return x / (1.0 + np.exp(np.clip(-x, -80.0, 80.0)))
     if name == "tanh":
         return np.tanh(x)
     if name == "relu":

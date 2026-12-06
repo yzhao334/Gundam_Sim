@@ -36,6 +36,7 @@ from gundam_rl.config import (
     PolicyNP,
     action_to_ctrl_np,
     compute_obs_np,
+    pelvis_to_heading_np,
     quat_rotate_inv_np,
 )
 
@@ -153,7 +154,7 @@ def evaluate(
             mujoco.mj_step(model, data)
         prev_action = action
         phase = (phase + gait_freq_hz * CTRL_DT) % 1.0
-        return quat_rotate_inv_np(data.qpos[3:7], data.qvel[0:3])
+        return pelvis_to_heading_np(quat_rotate_inv_np(data.qpos[3:7], data.qvel[0:3]))
 
     if headless or record_path is not None or record_gif_path is not None:
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

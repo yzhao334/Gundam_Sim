@@ -53,24 +53,32 @@ def default_config() -> config_dict.ConfigDict:
         gait_freq_hz=1.25,
         reward_config=config_dict.create(
             scales=config_dict.create(
-                track_lin=2.0,
+                track_lin=4.0,
                 track_ang=1.0,
                 upright=-3.0,
                 vz=-0.5,
                 ang_xy=-0.15,
                 height=-4.0,
-                air_time=2.5,
+                phase_contact=1.0,
+                swing_height=1.5,
+                air_time=1.0,
+                foot_slip=-0.25,
                 foot_sep=-2.0,
                 stand_pose=-0.5,
-                hip_reg=-0.25,
+                hip_reg=-0.20,
                 arm_reg=-0.05,
-                action_rate=-0.08,
-                torque=-2e-5,
-                dq=-1e-3,
-                alive=0.5,
+                action_rate=-0.05,
+                torque=-1e-5,
+                dq=-5e-4,
+                alive=0.15,
             )
         ),
     )
+
+
+def _pelvis_to_heading(v: jax.Array) -> jax.Array:
+    """Map pelvis-local vector to robot heading frame (+X forward, +Y left, +Z up)."""
+    return jp.array([-v[1], v[0], v[2]], dtype=jp.float32)
 
 
 def _quat_rotate_inv(q: jax.Array, v: jax.Array) -> jax.Array:
@@ -135,8 +143,8 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         self._r_foot_body = mujoco.mj_name2id(self._mj_model, mujoco.mjtObj.mjOBJ_BODY, "rx78_Null_091_link")
         self._l_foot_geom = mujoco.mj_name2id(self._mj_model, mujoco.mjtObj.mjOBJ_GEOM, "rx78_Null_041_link_col")
         self._r_foot_geom = mujoco.mj_name2id(self._mj_model, mujoco.mjtObj.mjOBJ_GEOM, "rx78_Null_091_link_col")
-        self._l_foot_hz = float(self._mj_model.geom_size[self._l_foot_geom][2])
-        self._r_foot_hz = float(self._mj_model.geom_size[self._r_foot_geom][2])
+        self._l_foot_size = jp.asarray(self._mj_model.geom_size[self._l_foot_geom], dtype=jp.float32)
+        self._r_foot_size = jp.asarray(self._mj_model.geom_size[self._r_foot_geom], dtype=jp.float32)
 
         self._hip_roll_yaw_idx = jp.array([1, 2, 7, 8], dtype=jp.int32)
         self._arm_idx = jp.array([15, 16, 17, 18, 19, 20], dtype=jp.int32)
@@ -164,26 +172,31 @@ class GundamWalkEnv(mjx_env.MjxEnv):
     def _sample_cmd(self, rng: jax.Array) -> jax.Array:
         k_stand, k_vx, k_vy, k_yaw = jax.random.split(rng, 4)
         is_stand = jax.random.uniform(k_stand) < 0.15
-        vx = jax.random.uniform(k_vx, minval=-0.25, maxval=0.95)
-        vy = jax.random.uniform(k_vy, minval=-0.25, maxval=0.25)
+        vx = jax.random.uniform(k_vx, minval=-0.20, maxval=0.85)
+        vy = jax.random.uniform(k_vy, minval=-0.20, maxval=0.20)
         vyaw = jax.random.uniform(k_yaw, minval=-0.60, maxval=0.60)
         cmd = jp.array([vx, vy, vyaw], dtype=jp.float32)
         return jp.where(is_stand, jp.zeros(3, dtype=jp.float32), cmd)
 
     def _get_obs(self, data: mjx.Data, info: Dict[str, Any]) -> jax.Array:
         pelvis_quat = data.qpos[3:7]
-        ang_vel_local = data.qvel[3:6]
-        grav_local = _quat_rotate_inv(pelvis_quat, jp.array([0.0, 0.0, -1.0], dtype=jp.float32))
+        ang_vel_heading = _pelvis_to_heading(data.qvel[3:6])
+        grav_heading = _pelvis_to_heading(
+            _quat_rotate_inv(pelvis_quat, jp.array([0.0, 0.0, -1.0], dtype=jp.float32))
+        )
         q_rel = data.qpos[7 : 7 + NUM_JOINTS] - self._q_default
         dq = data.qvel[6 : 6 + NUM_JOINTS]
         phase = info["phase"]
         phase_vec = jp.array([jp.sin(2.0 * jp.pi * phase), jp.cos(2.0 * jp.pi * phase)], dtype=jp.float32)
-        return jp.concatenate([ang_vel_local, grav_local, info["cmd"], q_rel, dq, info["last_act"], phase_vec])
+        return jp.concatenate([ang_vel_heading, grav_heading, info["cmd"], q_rel, dq, info["last_act"], phase_vec])
 
-    def _foot_contacts(self, data: mjx.Data) -> Tuple[jax.Array, jax.Array]:
-        l_bottom_z = data.geom_xpos[self._l_foot_geom, 2] - self._l_foot_hz
-        r_bottom_z = data.geom_xpos[self._r_foot_geom, 2] - self._r_foot_hz
-        return l_bottom_z < 0.015, r_bottom_z < 0.015
+    def _foot_min_z(self, data: mjx.Data) -> Tuple[jax.Array, jax.Array]:
+        """Exact lowest Z of any corner of each oriented foot collision box."""
+        l_R = data.geom_xmat[self._l_foot_geom].reshape(3, 3)
+        r_R = data.geom_xmat[self._r_foot_geom].reshape(3, 3)
+        l_min_z = data.geom_xpos[self._l_foot_geom, 2] - jp.sum(jp.abs(l_R[2]) * self._l_foot_size)
+        r_min_z = data.geom_xpos[self._r_foot_geom, 2] - jp.sum(jp.abs(r_R[2]) * self._r_foot_size)
+        return l_min_z, r_min_z
 
     def _init_data(self, qpos: jax.Array, qvel: jax.Array, ctrl: jax.Array) -> mjx.Data:
         if hasattr(mjx_env, "init"):
@@ -218,18 +231,22 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             "phase": jax.random.uniform(k_ph, minval=0.0, maxval=1.0),
             "feet_air_time": jp.zeros(2, dtype=jp.float32),
             "last_contacts": jp.ones(2, dtype=jp.bool_),
+            "last_l_foot_xy": jp.asarray(data.xpos[self._l_foot_body, :2], dtype=jp.float32),
+            "last_r_foot_xy": jp.asarray(data.xpos[self._r_foot_body, :2], dtype=jp.float32),
             "step_count": jp.array(0, dtype=jp.int32),
         }
         obs = self._get_obs(data, info)
         metrics: Dict[str, jax.Array] = {
-            "reward/track_lin": jp.array(0.0),
-            "reward/track_ang": jp.array(0.0),
-            "reward/air_time": jp.array(0.0),
-            "reward/upright": jp.array(0.0),
-            "pelvis_z": data.qpos[2],
-            "vx_body": jp.array(0.0),
+            "reward/track_lin": jp.array(0.0, dtype=jp.float32),
+            "reward/track_ang": jp.array(0.0, dtype=jp.float32),
+            "reward/phase_contact": jp.array(0.0, dtype=jp.float32),
+            "reward/swing_height": jp.array(0.0, dtype=jp.float32),
+            "reward/air_time": jp.array(0.0, dtype=jp.float32),
+            "reward/upright": jp.array(0.0, dtype=jp.float32),
+            "pelvis_z": jp.asarray(data.qpos[2], dtype=jp.float32),
+            "vx_body": jp.array(0.0, dtype=jp.float32),
         }
-        return mjx_env.State(data=data, obs=obs, reward=jp.array(0.0), done=jp.array(0.0), metrics=metrics, info=info)
+        return mjx_env.State(data=data, obs=obs, reward=jp.array(0.0, dtype=jp.float32), done=jp.array(0.0, dtype=jp.float32), metrics=metrics, info=info)
 
     def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:
         info = dict(state.info)
@@ -238,54 +255,75 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         data = mjx_env.step(self._mjx_model, state.data, ctrl, self.n_substeps)
 
         pelvis_quat = data.qpos[3:7]
-        lin_vel_local = _quat_rotate_inv(pelvis_quat, data.qvel[0:3])
-        ang_vel_local = data.qvel[3:6]
-        grav_local = _quat_rotate_inv(pelvis_quat, jp.array([0.0, 0.0, -1.0], dtype=jp.float32))
+        lin_vel_heading = _pelvis_to_heading(_quat_rotate_inv(pelvis_quat, data.qvel[0:3]))
+        ang_vel_heading = _pelvis_to_heading(data.qvel[3:6])
+        grav_heading = _pelvis_to_heading(
+            _quat_rotate_inv(pelvis_quat, jp.array([0.0, 0.0, -1.0], dtype=jp.float32))
+        )
 
         cmd = info["cmd"]
         is_moving = jp.linalg.norm(cmd) > 0.05
         sc = self._config.reward_config.scales
 
-        # 1. Velocity tracking
-        lin_err = jp.sum(jp.square(lin_vel_local[:2] - cmd[:2]))
-        ang_err = jp.square(ang_vel_local[2] - cmd[2])
-        r_track_lin = sc.track_lin * jp.exp(-lin_err / 0.25)
+        # 1. Velocity tracking in robot heading frame (+X forward, +Y left)
+        lin_err = jp.sum(jp.square(lin_vel_heading[:2] - cmd[:2]))
+        ang_err = jp.square(ang_vel_heading[2] - cmd[2])
+        r_track_lin = sc.track_lin * jp.exp(-lin_err / 0.15)
         r_track_ang = sc.track_ang * jp.exp(-ang_err / 0.25)
 
         # 2. Posture, vertical velocity & height
-        r_upright = sc.upright * jp.sum(jp.square(grav_local[:2]))
-        r_vz = sc.vz * jp.square(lin_vel_local[2])
-        r_ang_xy = sc.ang_xy * jp.sum(jp.square(ang_vel_local[:2]))
+        r_upright = sc.upright * jp.sum(jp.square(grav_heading[:2]))
+        r_vz = sc.vz * jp.square(lin_vel_heading[2])
+        r_ang_xy = sc.ang_xy * jp.sum(jp.square(ang_vel_heading[:2]))
         r_height = sc.height * jp.square(data.qpos[2] - self._target_z)
 
-        # 3. Gait quality: feet air-time & lateral foot separation
-        l_con, r_con = self._foot_contacts(data)
+        # 3. Phase-guided alternating gait, swing clearance, air-time, foot slip & separation
+        sin_ph = jp.sin(2.0 * jp.pi * info["phase"])
+        l_swing = jp.clip(sin_ph, 0.0, 1.0)
+        r_swing = jp.clip(-sin_ph, 0.0, 1.0)
+        l_min_z, r_min_z = self._foot_min_z(data)
+        l_con, r_con = l_min_z < 0.015, r_min_z < 0.015
         contacts = jp.array([l_con, r_con], dtype=jp.bool_)
+
+        l_match = jp.where(sin_ph > 0.1, (~l_con).astype(jp.float32), jp.where(sin_ph < -0.1, l_con.astype(jp.float32), 0.5))
+        r_match = jp.where(sin_ph < -0.1, (~r_con).astype(jp.float32), jp.where(sin_ph > 0.1, r_con.astype(jp.float32), 0.5))
+        r_phase_contact = jp.where(is_moving, sc.phase_contact * 0.5 * (l_match + r_match), jp.array(0.0, dtype=jp.float32))
+
+        l_z_des = 0.09 * l_swing
+        r_z_des = 0.09 * r_swing
+        l_h_rew = jp.exp(-jp.square((jp.maximum(l_min_z, 0.0) - l_z_des) / 0.04))
+        r_h_rew = jp.exp(-jp.square((jp.maximum(r_min_z, 0.0) - r_z_des) / 0.04))
+        r_swing_height = jp.where(is_moving, sc.swing_height * 0.5 * (l_h_rew + r_h_rew), jp.array(0.0, dtype=jp.float32))
+
         air_time = info["feet_air_time"] + self.dt
         first_contact = (air_time > 0.0) & contacts & (~info["last_contacts"])
         r_air_time = jp.sum(jp.where(first_contact, jp.clip(air_time - 0.15, -0.1, 0.4), 0.0))
-        r_air_time = jp.where(is_moving, sc.air_time * r_air_time, 0.0)
+        r_air_time = jp.where(is_moving, sc.air_time * r_air_time, jp.array(0.0, dtype=jp.float32))
         new_air_time = jp.where(contacts, 0.0, air_time)
 
-        l_foot_pos = data.xpos[self._l_foot_body]
-        r_foot_pos = data.xpos[self._r_foot_body]
-        foot_dist_xy = jp.linalg.norm(l_foot_pos[:2] - r_foot_pos[:2])
-        r_foot_sep = jp.where(foot_dist_xy < 0.18, sc.foot_sep * (0.18 - foot_dist_xy), 0.0)
+        l_foot_xy = jp.asarray(data.xpos[self._l_foot_body, :2], dtype=jp.float32)
+        r_foot_xy = jp.asarray(data.xpos[self._r_foot_body, :2], dtype=jp.float32)
+        l_vel_sq = jp.sum(jp.square((l_foot_xy - info["last_l_foot_xy"]) / self.dt))
+        r_vel_sq = jp.sum(jp.square((r_foot_xy - info["last_r_foot_xy"]) / self.dt))
+        r_foot_slip = sc.foot_slip * (l_con.astype(jp.float32) * l_vel_sq + r_con.astype(jp.float32) * r_vel_sq)
+
+        foot_dist_xy = jp.linalg.norm(l_foot_xy - r_foot_xy)
+        r_foot_sep = jp.where(foot_dist_xy < 0.18, sc.foot_sep * (0.18 - foot_dist_xy), jp.array(0.0, dtype=jp.float32))
 
         # 4. Stand-still & smoothness penalties
         q_joints = data.qpos[7 : 7 + NUM_JOINTS]
         dq_joints = data.qvel[6 : 6 + NUM_JOINTS]
         q_diff = q_joints - self._q_default
-        r_stand_pose = jp.where(~is_moving, sc.stand_pose * jp.sum(jp.square(q_diff)), 0.0)
+        r_stand_pose = jp.where(~is_moving, sc.stand_pose * jp.sum(jp.square(q_diff)), jp.array(0.0, dtype=jp.float32))
         r_hip_reg = sc.hip_reg * jp.sum(jp.square(q_diff[self._hip_roll_yaw_idx]))
         r_arm_reg = sc.arm_reg * jp.sum(jp.square(q_diff[self._arm_idx]))
         r_act_rate = sc.action_rate * jp.sum(jp.square(act - info["last_act"]))
         r_torque = sc.torque * jp.sum(jp.square(data.actuator_force))
         r_dq = sc.dq * jp.sum(jp.square(dq_joints))
-        r_alive = sc.alive
+        r_alive = jp.array(sc.alive, dtype=jp.float32)
 
         nan_state = ~jp.all(jp.isfinite(data.qpos)) | ~jp.all(jp.isfinite(data.qvel))
-        fallen = (data.qpos[2] < 0.55) | (grav_local[2] > -0.65) | nan_state
+        fallen = (data.qpos[2] < 0.55) | (grav_heading[2] > -0.65) | nan_state
         done = fallen.astype(jp.float32)
 
         reward = (
@@ -295,7 +333,10 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             + r_vz
             + r_ang_xy
             + r_height
+            + r_phase_contact
+            + r_swing_height
             + r_air_time
+            + r_foot_slip
             + r_foot_sep
             + r_stand_pose
             + r_hip_reg
@@ -305,7 +346,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             + r_dq
             + r_alive
         )
-        reward = jp.where(nan_state, 0.0, jp.maximum(reward, -5.0))
+        reward = jp.where(nan_state, jp.array(0.0, dtype=jp.float32), jp.maximum(reward, -5.0))
 
         step_count = info["step_count"] + 1
         rng, k_cmd = jax.random.split(info["rng"])
@@ -321,16 +362,20 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             "phase": next_phase,
             "feet_air_time": new_air_time,
             "last_contacts": contacts,
+            "last_l_foot_xy": l_foot_xy,
+            "last_r_foot_xy": r_foot_xy,
             "step_count": step_count,
         }
         obs = self._get_obs(data, next_info)
         metrics: Dict[str, jax.Array] = {
             **state.metrics,
-            "reward/track_lin": r_track_lin,
-            "reward/track_ang": r_track_ang,
-            "reward/air_time": r_air_time,
-            "reward/upright": r_upright,
-            "pelvis_z": data.qpos[2],
-            "vx_body": lin_vel_local[0],
+            "reward/track_lin": jp.asarray(r_track_lin, dtype=jp.float32),
+            "reward/track_ang": jp.asarray(r_track_ang, dtype=jp.float32),
+            "reward/phase_contact": jp.asarray(r_phase_contact, dtype=jp.float32),
+            "reward/swing_height": jp.asarray(r_swing_height, dtype=jp.float32),
+            "reward/air_time": jp.asarray(r_air_time, dtype=jp.float32),
+            "reward/upright": jp.asarray(r_upright, dtype=jp.float32),
+            "pelvis_z": jp.asarray(data.qpos[2], dtype=jp.float32),
+            "vx_body": jp.asarray(lin_vel_heading[0], dtype=jp.float32),
         }
         return state.replace(data=data, obs=obs, reward=reward, done=done, metrics=metrics, info=next_info)

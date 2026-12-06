@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,7 +35,7 @@ def _extract_dense_layers(policy_params: Any) -> List[Tuple[np.ndarray, np.ndarr
     layers: List[Tuple[np.ndarray, np.ndarray]] = []
     for layer_name in sorted(params_dict.keys(), key=sort_key):
         layer = params_dict[layer_name]
-        if isinstance(layer, dict) and "kernel" in layer and "bias" in layer:
+        if isinstance(layer, Mapping) and "kernel" in layer and "bias" in layer:
             layers.append((np.asarray(layer["kernel"], dtype=np.float32), np.asarray(layer["bias"], dtype=np.float32)))
     if not layers:
         raise ValueError(f"Could not locate dense layers in policy_params keys: {list(params_dict.keys())}")

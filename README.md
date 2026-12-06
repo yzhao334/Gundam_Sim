@@ -2,6 +2,17 @@
 
 MuJoCo simulation of the **RX-78 Gundam** humanoid converted from the [GUNDAM GLOBAL CHALLENGE `gundam_robot`](https://github.com/gundam-global-challenge/gundam_robot) ROS URDF/Collada package and scaled down to a human-sized (`1.80 m`, `70 kg`) bipedal robot.
 
+> *This project was created with the assistance of **Antigravity**.*
+
+---
+
+## Simulation Preview
+
+| Standing Wave | Bipedal Walking (`walk-forward`) |
+| :---: | :---: |
+| ![RX-78 Gundam Wave Demo](docs/demo_wave.gif) | ![RX-78 Gundam Walking Demo](docs/demo_walk.gif) |
+| [MP4 Video (`docs/demo_wave.mp4`)](docs/demo_wave.mp4) | [MP4 Video (`docs/demo_walk.mp4`)](docs/demo_walk.mp4) |
+
 ---
 
 ## Current Work & Key Features
@@ -26,7 +37,7 @@ MuJoCo simulation of the **RX-78 Gundam** humanoid converted from the [GUNDAM GL
 
 3. **Verification & Interactive Walking Visualization (`scripts/test_sim.py`, `scripts/demo_walk.py`)**
    - `scripts/test_sim.py`: Runs a `2.0 s` standing stability check, a `1.5 s` upper-body/gripper articulation + mimic tracking check, and renders multi-angle snapshots (or opens an interactive passive viewer with `--viewer`).
-   - `scripts/demo_walk.py`: Smoothly crouches from standing and replays the ROS reference walking trajectories (`walk-forward`, `step`, `turn-left`, `turn-right`, `walk-backward`, `walk-to-left`, `walk-to-right`) or a standing `wave` motion in real time in the MuJoCo viewer (or renders a 5-frame walking filmstrip with `--headless`).
+   - `scripts/demo_walk.py`: Smoothly crouches from standing and replays the ROS reference walking trajectories (`walk-forward`, `step`, `turn-left`, `turn-right`, `walk-backward`, `walk-to-left`, `walk-to-right`) or a standing `wave` motion in real time in the MuJoCo viewer, with offscreen `.mp4`/`.gif` recording and a 5-frame walking filmstrip under `--headless`.
 
 ---
 
@@ -35,13 +46,18 @@ MuJoCo simulation of the **RX-78 Gundam** humanoid converted from the [GUNDAM GL
 Tracked in git:
 ```text
 gundam_sim/
-├── pyproject.toml          # Project metadata & dependencies (mujoco, numpy, pillow)
+├── pyproject.toml          # Project metadata & dependencies (mujoco, imageio, numpy, pillow)
 ├── uv.lock                 # Locked dependency versions
 ├── README.md
+├── docs/
+│   ├── demo_wave.gif       # Inline README wave preview (384x288)
+│   ├── demo_wave.mp4       # H.264 wave video (768x576 @ 30 fps)
+│   ├── demo_walk.gif       # Inline README walking preview (384x288)
+│   └── demo_walk.mp4       # H.264 walking video (768x576 @ 30 fps)
 └── scripts/
     ├── build_mjcf.py       # Converts upstream URDF/DAE -> assets/ & models/
     ├── test_sim.py         # Standing, articulation, mimic, and render checks
-    └── demo_walk.py        # Interactive / headless walking simulation demo
+    └── demo_walk.py        # Interactive, headless, and video-recording walking demo
 ```
 
 Generated locally (git-ignored):
@@ -62,7 +78,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ### 2. Clone this repo and the upstream ROS reference assets
 ```bash
-git clone <YOUR_GITHUB_REPO_URL> gundam_sim
+git clone https://github.com/yzhao334/Gundam_Sim.git gundam_sim
 cd gundam_sim
 
 mkdir -p reference
@@ -109,6 +125,10 @@ uv run python scripts/demo_walk.py --no-loop --no-track-camera
 
 # Headless verification + render outputs/walk_filmstrip.png
 uv run python scripts/demo_walk.py --headless
+
+# Record MP4 video and animated GIF previews (offscreen EGL)
+uv run python scripts/demo_walk.py --headless --motion wave --speed 1.0 --record docs/demo_wave.mp4 --record-gif docs/demo_wave.gif
+uv run python scripts/demo_walk.py --headless --motion walk-forward --speed 2.0 --record docs/demo_walk.mp4 --record-gif docs/demo_walk.gif
 ```
 
 > **Note for Linux / SSH / Headless environments:**
@@ -121,3 +141,4 @@ uv run python scripts/demo_walk.py --headless
 
 - Upstream robot URDF, Collada meshes, and walking CSV trajectories come from [gundam-global-challenge/gundam_robot](https://github.com/gundam-global-challenge/gundam_robot): **© SOTSU・SUNRISE / GUNDAM GLOBAL CHALLENGE**.
 - To respect the upstream *Terms of Use for Gundam Research Open Simulator* (NonCommercial, no redistribution of original/derived mesh data), `reference/`, `assets/`, `models/`, and `outputs/` are excluded from git and generated locally via `scripts/build_mjcf.py`.
+- Developed with the assistance of **Antigravity**.

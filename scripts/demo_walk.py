@@ -11,10 +11,15 @@ import time
 from pathlib import Path
 from typing import List, Tuple
 
-# Only force headless EGL when --headless is explicitly requested.
-if "--headless" in sys.argv and not os.environ.get("MUJOCO_GL"):
+# Force headless EGL when --headless, --record, or --record-gif is requested.
+if any(
+    arg == flag or arg.startswith(flag + "=")
+    for arg in sys.argv[1:]
+    for flag in ("--headless", "--record", "--record-gif")
+) and not os.environ.get("MUJOCO_GL"):
     os.environ["MUJOCO_GL"] = "egl"
 
+import imageio.v2 as imageio
 import mujoco
 import numpy as np
 from PIL import Image
@@ -75,12 +80,12 @@ def load_trajectory(
                 0.6 + 0.2 * s,
                 -0.55 - 0.2 * s,
                 -0.55 - 0.2 * s,
-                0.8,
+                0.15,
                 -0.25,
                 -0.25,
                 -0.3,
                 -0.3,
-                0.8,
+                0.9,
             ]
         return act_ids, ts, q
 
@@ -128,15 +133,57 @@ def apply_ctrl(data: mujoco.MjData, act_ids: List[int], q: np.ndarray) -> None:
         data.ctrl[aid] = float(val)
 
 
-def make_tracking_cam(pelvis_pos: np.ndarray) -> mujoco.MjvCamera:
+def make_tracking_cam(pelvis_pos: np.ndarray, distance: float = 2.85) -> mujoco.MjvCamera:
     cam = mujoco.MjvCamera()
     mujoco.mjv_defaultCamera(cam)
     cam.type = mujoco.mjtCamera.mjCAMERA_FREE
-    cam.lookat[:] = [float(pelvis_pos[0]), float(pelvis_pos[1]), 0.85]
-    cam.distance = 2.9
+    cam.lookat[:] = [float(pelvis_pos[0]), float(pelvis_pos[1]), 0.90]
+    cam.distance = distance
     cam.azimuth = 130.0
     cam.elevation = -12.0
     return cam
+
+
+def save_gif(frames: List[np.ndarray], out_path: Path, src_fps: int, target_fps: int = 12) -> None:
+    """Downsample, resize to 384x288, and save an optimized looping GIF for README previews."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    stride = max(1, round(src_fps / target_fps))
+    sub = frames[::stride]
+    duration_ms = max(20, int(round(1000.0 * stride / src_fps)))
+    pil_frames = [
+        Image.fromarray(fr)
+        .resize((384, 288), Image.Resampling.LANCZOS)
+        .quantize(colors=64, method=Image.Quantize.MEDIANCUT)
+        for fr in sub
+    ]
+    pil_frames[0].save(
+        out_path,
+        save_all=True,
+        append_images=pil_frames[1:],
+        duration=duration_ms,
+        loop=0,
+        optimize=True,
+    )
+    size_kb = out_path.stat().st_size / 1024.0
+    print(f"Saved GIF {out_path} ({len(pil_frames)} frames @ {1000.0 / duration_ms:.1f} fps, {size_kb:.1f} KB)")
+
+
+def save_mp4(frames: List[np.ndarray], out_path: Path, fps: int) -> None:
+    """Encode RGB frames into an H.264 MP4 with yuv420p for broad player/browser support."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with imageio.get_writer(
+        str(out_path),
+        fps=fps,
+        codec="libx264",
+        pixelformat="yuv420p",
+        quality=None,
+        macro_block_size=16,
+        ffmpeg_params=["-crf", "24", "-preset", "medium", "-movflags", "+faststart"],
+    ) as writer:
+        for fr in frames:
+            writer.append_data(fr)
+    size_kb = out_path.stat().st_size / 1024.0
+    print(f"Saved MP4 {out_path} ({len(frames)} frames @ {fps} fps, {size_kb:.1f} KB)")
 
 
 def run_headless(
@@ -146,47 +193,73 @@ def run_headless(
     ts_scaled: np.ndarray,
     q_traj: np.ndarray,
     motion: str,
+    speed: float,
     crouch_dur: float,
+    save_filmstrip: bool = True,
+    record_path: Path | None = None,
+    record_gif_path: Path | None = None,
+    fps: int = 30,
+    width: int = 768,
+    height: int = 576,
 ) -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     dt = model.opt.timestep
     total_t = float(ts_scaled[-1])
+    recording = record_path is not None or record_gif_path is not None
+    stand_hold_steps = int(round(0.5 / dt)) if recording else 0
     crouch_steps = int(round(crouch_dur / dt))
     cycle_steps = int(round(total_t / dt))
+    end_hold_steps = int(round(0.5 / dt)) if recording else 0
+    total_steps = stand_hold_steps + crouch_steps + cycle_steps + end_hold_steps
 
     # Capture 5 evenly spaced snapshots: stand, crouch, mid-walk 1, mid-walk 2, end-walk
     capture_steps = {
-        0: ("00_stand", 0),
-        crouch_steps: ("01_crouch", 1),
-        crouch_steps + cycle_steps // 3: ("02_walk_a", 2),
-        crouch_steps + (2 * cycle_steps) // 3: ("03_walk_b", 3),
-        crouch_steps + cycle_steps: ("04_walk_end", 4),
+        stand_hold_steps: ("00_stand", 0),
+        stand_hold_steps + crouch_steps: ("01_crouch", 1),
+        stand_hold_steps + crouch_steps + cycle_steps // 3: ("02_walk_a", 2),
+        stand_hold_steps + crouch_steps + (2 * cycle_steps) // 3: ("03_walk_b", 3),
+        stand_hold_steps + crouch_steps + cycle_steps: ("04_walk_end", 4),
     }
 
-    renderer = mujoco.Renderer(model, height=720, width=720)
-    frames: List[np.ndarray] = []
+    render_w, render_h = (width, height) if recording else (720, 720)
+    renderer = mujoco.Renderer(model, height=render_h, width=render_w)
+    filmstrip_frames: List[np.ndarray] = []
+    video_frames: List[np.ndarray] = []
+    frame_sim_dt = speed / max(fps, 1)
+    next_frame_t = 0.0
     max_tilt = 0.0
     x_crouch = 0.0
 
-    for step in range(crouch_steps + cycle_steps + 1):
-        if step in capture_steps:
-            label, idx = capture_steps[step]
+    for step in range(total_steps + 1):
+        need_snap = save_filmstrip and (step in capture_steps)
+        need_vid = recording and (data.time >= next_frame_t - 1e-9)
+        if need_snap or need_vid:
             cam = make_tracking_cam(data.qpos[:3])
             renderer.update_scene(data, camera=cam)
             img = renderer.render()
-            frames.append(img)
-            out_file = OUTPUT_DIR / f"walk_{idx:02d}.png"
-            Image.fromarray(img).save(out_file)
-            print(f"Captured {out_file.name} ({label}) at t={data.time:.2f}s, pelvis={np.round(data.qpos[:3], 3)}")
+            if need_vid:
+                video_frames.append(img)
+                next_frame_t += frame_sim_dt
+            if need_snap:
+                label, idx = capture_steps[step]
+                filmstrip_frames.append(img)
+                out_file = OUTPUT_DIR / f"walk_{idx:02d}.png"
+                Image.fromarray(img).save(out_file)
+                print(f"Captured {out_file.name} ({label}) at t={data.time:.2f}s, pelvis={np.round(data.qpos[:3], 3)}")
 
-        if step < crouch_steps:
-            alpha = 0.5 * (1.0 - math.cos(math.pi * (step + 1) / max(crouch_steps, 1)))
+        if step < stand_hold_steps:
+            q_cmd = np.zeros_like(q_traj[0])
+        elif step < stand_hold_steps + crouch_steps:
+            c_step = step - stand_hold_steps
+            alpha = 0.5 * (1.0 - math.cos(math.pi * (c_step + 1) / max(crouch_steps, 1)))
             q_cmd = alpha * q_traj[0]
-            if step == crouch_steps - 1:
+            if c_step == crouch_steps - 1:
                 x_crouch = float(data.qpos[0])
-        else:
-            t_cycle = (step - crouch_steps) * dt
+        elif step < stand_hold_steps + crouch_steps + cycle_steps:
+            t_cycle = (step - stand_hold_steps - crouch_steps) * dt
             q_cmd = sample_trajectory(ts_scaled, q_traj, t_cycle, loop_blend=0.0)
+        else:
+            q_cmd = q_traj[-1]
 
         apply_ctrl(data, act_ids, q_cmd)
         mujoco.mj_step(model, data)
@@ -195,16 +268,25 @@ def run_headless(
 
     renderer.close()
 
-    # Stitch horizontal filmstrip with 4 px dark dividers
-    divider = np.full((720, 4, 3), 30, dtype=np.uint8)
-    strip_parts = []
-    for i, fr in enumerate(frames):
-        if i > 0:
-            strip_parts.append(divider)
-        strip_parts.append(fr)
-    filmstrip = np.concatenate(strip_parts, axis=1)
-    strip_path = OUTPUT_DIR / "walk_filmstrip.png"
-    Image.fromarray(filmstrip).save(strip_path)
+    if save_filmstrip and filmstrip_frames:
+        divider = np.full((render_h, 4, 3), 30, dtype=np.uint8)
+        strip_parts = []
+        for i, fr in enumerate(filmstrip_frames):
+            if i > 0:
+                strip_parts.append(divider)
+            strip_parts.append(fr)
+        filmstrip = np.concatenate(strip_parts, axis=1)
+        strip_path = OUTPUT_DIR / "walk_filmstrip.png"
+        Image.fromarray(filmstrip).save(strip_path)
+        print(f"Saved {strip_path.relative_to(REPO_ROOT)} ({filmstrip.shape[1]}x{filmstrip.shape[0]})")
+
+    if record_path is not None:
+        if record_path.suffix.lower() == ".gif":
+            save_gif(video_frames, record_path, src_fps=fps)
+        else:
+            save_mp4(video_frames, record_path, fps=fps)
+    if record_gif_path is not None:
+        save_gif(video_frames, record_gif_path, src_fps=fps)
 
     dx = float(data.qpos[0]) - x_crouch
     dy = float(data.qpos[1])
@@ -213,7 +295,6 @@ def run_headless(
     print(f"Duration: crouch={crouch_dur:.2f}s + cycle={total_t:.2f}s")
     print(f"Displacement after crouch: dx={dx:+.3f} m, dy={dy:+.3f} m, end_z={z_end:.3f} m")
     print(f"Max pelvis tilt: {max_tilt:.2f} deg, active contacts: {data.ncon}")
-    print(f"Saved {strip_path.relative_to(REPO_ROOT)} ({filmstrip.shape[1]}x{filmstrip.shape[0]})")
 
     assert max_tilt < 15.0, f"Excessive pelvis tilt: {max_tilt:.2f} deg"
     assert z_end > 0.60, f"Robot collapsed: z={z_end:.3f} m"
@@ -334,6 +415,21 @@ def main() -> None:
         action="store_true",
         help="Run offscreen verification and save outputs/walk_filmstrip.png.",
     )
+    parser.add_argument(
+        "--record",
+        type=Path,
+        default=None,
+        help="Record offscreen video (.mp4 or .gif) to PATH.",
+    )
+    parser.add_argument(
+        "--record-gif",
+        type=Path,
+        default=None,
+        help="Also save a compact animated GIF preview to PATH.",
+    )
+    parser.add_argument("--fps", type=int, default=30, help="Video framerate for --record (default: 30).")
+    parser.add_argument("--width", type=int, default=768, help="Video width for --record (default: 768).")
+    parser.add_argument("--height", type=int, default=576, help="Video height for --record (default: 576).")
     args = parser.parse_args()
 
     model = mujoco.MjModel.from_xml_path(str(SCENE_XML))
@@ -345,8 +441,23 @@ def main() -> None:
     act_ids, ts_scaled, q_traj = load_trajectory(model, args.motion, args.time_scale)
     crouch_dur = 1.5
 
-    if args.headless:
-        run_headless(model, data, act_ids, ts_scaled, q_traj, args.motion, crouch_dur)
+    if args.headless or args.record is not None or args.record_gif is not None:
+        run_headless(
+            model,
+            data,
+            act_ids,
+            ts_scaled,
+            q_traj,
+            args.motion,
+            speed=args.speed,
+            crouch_dur=crouch_dur,
+            save_filmstrip=args.headless,
+            record_path=args.record,
+            record_gif_path=args.record_gif,
+            fps=args.fps,
+            width=args.width,
+            height=args.height,
+        )
     else:
         run_viewer(
             model,

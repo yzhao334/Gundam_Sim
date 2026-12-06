@@ -216,7 +216,6 @@ class PolicyNP:
 
     def __call__(self, obs: np.ndarray) -> np.ndarray:
         x = (np.asarray(obs, dtype=np.float32) - self.obs_mean) / self.obs_std
-        x = np.clip(x, -10.0, 10.0)
         for idx, (w, b) in enumerate(self.layers):
             x = x @ w + b
             if idx < len(self.layers) - 1:

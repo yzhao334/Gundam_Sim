@@ -7,6 +7,10 @@ from typing import Any, Dict, Optional, Tuple, Union
 
 import jax
 import jax.numpy as jp
+
+from gundam_rl.compat import patch_jax_for_brax
+
+patch_jax_for_brax()
 import mujoco
 from ml_collections import config_dict
 from mujoco import mjx

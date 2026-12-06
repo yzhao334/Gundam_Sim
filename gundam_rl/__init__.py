@@ -1,5 +1,6 @@
 """Gundam RX-78 RL configuration, pure-NumPy inference, MJX environment, and policy export."""
 
+from gundam_rl.compat import patch_jax_for_brax
 from gundam_rl.config import (
     ACTION_SCALE,
     ACTION_TO_JOINT_INDICES,
@@ -30,4 +31,5 @@ __all__ = [
     "SIM_DT",
     "action_to_ctrl_np",
     "compute_obs_np",
+    "patch_jax_for_brax",
 ]

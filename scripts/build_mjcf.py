@@ -38,6 +38,8 @@ SCENE_XML_PATH = MODELS_DIR / "scene.xml"
 RL_TRAIN_XML_PATH = MODELS_DIR / "gundam_rx78_rl_train.xml"
 RL_EVAL_XML_PATH = MODELS_DIR / "gundam_rx78_rl_eval.xml"
 RL_EVAL_SCENE_PATH = MODELS_DIR / "scene_rl_eval.xml"
+RL_FULL_EVAL_XML_PATH = MODELS_DIR / "gundam_rx78_rl_full_eval.xml"
+RL_FULL_EVAL_SCENE_PATH = MODELS_DIR / "scene_rl_full_eval.xml"
 
 # Classic RX-78 Gundam material overrides tuned for MuJoCo's Phong renderer.
 MATERIAL_SPECS: Dict[str, Dict[str, str]] = {
@@ -499,6 +501,7 @@ def build_rl_models(
     pelvis_pos: np.ndarray,
     pelvis_quat: np.ndarray,
     target_height: float,
+    target_mass: float,
     length_scale: float,
     mass_scale: float,
     inertia_scale: float,
@@ -613,9 +616,14 @@ def build_rl_models(
         el.set("mass", f"{mval:.6g}")
         el.set("diaginertia", f"{diag_I[0]:.6g} {diag_I[1]:.6g} {diag_I[2]:.6g}")
 
-    def build_single_rl_xml(out_path: Path, include_visuals: bool, pelvis_z_override: Optional[float] = None) -> List[str]:
-        fuse_welded = not include_visuals
-        mj = ET.Element("mujoco", {"model": "gundam_rx78_rl"})
+    def build_single_rl_xml(
+        out_path: Path,
+        include_visuals: bool,
+        pelvis_z_override: Optional[float] = None,
+        full_dof: bool = False,
+    ) -> List[str]:
+        fuse_welded = not include_visuals and not full_dof
+        mj = ET.Element("mujoco", {"model": "gundam_rx78_rl_full" if full_dof else "gundam_rx78_rl"})
         comp_attrs = {"angle": "radian", "autolimits": "true"}
         if include_visuals:
             comp_attrs["meshdir"] = "../assets/meshes/visual"
@@ -632,7 +640,7 @@ def build_rl_models(
                 "ls_iterations": "6",
             },
         )
-        ET.SubElement(mj, "size", {"njmax": "120", "nconmax": "40"})
+        ET.SubElement(mj, "size", {"njmax": "250" if full_dof else "160", "nconmax": "80" if full_dof else "60"})
 
         default_el = ET.SubElement(mj, "default")
         if include_visuals:
@@ -673,7 +681,7 @@ def build_rl_models(
                     "type": "plane",
                     "size": f"{floor_half:.4g} {floor_half:.4g} 0.05",
                     "contype": "1",
-                    "conaffinity": "2",
+                    "conaffinity": "0",
                     "condim": "3",
                     "friction": "1.0 0.005 0.0001",
                 },
@@ -690,7 +698,11 @@ def build_rl_models(
         )
         ET.SubElement(pelvis_body, "freejoint", {"name": "root"})
 
-        joint_order: List[str] = []
+        rl_joint_order: List[str] = []
+        all_joint_order: List[str] = []
+        actuated_specs: List[Tuple[str, float, float, bool]] = []
+        mimic_specs: List[Tuple[str, str, float, float]] = []
+        q_default_map = dict(zip(RL_JOINT_NAMES, [float(x) for x in Q_DEFAULT]))
 
         def add_rl_link_content(
             body_el: ET.Element, lname: str, defer_inertial: bool = False
@@ -717,8 +729,13 @@ def build_rl_models(
                     for mid, mat_name in submeshes:
                         ET.SubElement(body_el, "geom", {"class": "visual", "mesh": mid, "material": mat_name})
 
-            # Collision geometry: identical between rl_train.xml and rl_eval.xml (4 floor-contacting geoms)
+            # Collision geometry: identical across rl_train, rl_eval, and rl_full_eval.
+            # floor is (1, 0), so only geoms with (conaffinity & 1) hit the floor;
+            # left leg uses bit 1 (2) and right leg uses bit 2 (4) for leg-leg self-collision only.
             if lname in ("rx78_Null_041_link", "rx78_Null_091_link"):
+                is_left = lname == "rx78_Null_041_link"
+                self_ct, self_ca = ("2", "4") if is_left else ("4", "2")
+                self_name = "l_foot_self_col" if is_left else "r_foot_self_col"
                 bb_min, bb_max = combined_foot_bounds[lname]
                 center = 0.5 * (bb_min + bb_max) * length_scale
                 half = np.maximum(0.5 * (bb_max - bb_min) * length_scale, 0.002)
@@ -731,8 +748,51 @@ def build_rl_models(
                         "type": "box",
                         "pos": fmt_vec(center),
                         "size": fmt_vec(half),
-                        "contype": "2",
+                        "contype": "0",
                         "conaffinity": "1",
+                    },
+                )
+                ET.SubElement(
+                    body_el,
+                    "geom",
+                    {
+                        "class": "collision",
+                        "name": self_name,
+                        "type": "capsule",
+                        "fromto": fmt_vec(np.array([-0.12, 0.0, 0.01, 0.16, 0.0, 0.01]) * l_ratio),
+                        "size": f"{0.092 * l_ratio:.6g}",
+                        "contype": self_ct,
+                        "conaffinity": self_ca,
+                    },
+                )
+            elif lname in ("rx78_Null_038_link", "rx78_Null_088_link"):
+                is_left = lname == "rx78_Null_038_link"
+                ET.SubElement(
+                    body_el,
+                    "geom",
+                    {
+                        "class": "collision",
+                        "name": "l_shin_col" if is_left else "r_shin_col",
+                        "type": "capsule",
+                        "fromto": fmt_vec(np.array([0.0, -0.02, -0.05, 0.0, -0.02, -0.50]) * l_ratio),
+                        "size": f"{0.085 * l_ratio:.6g}",
+                        "contype": "2" if is_left else "4",
+                        "conaffinity": "5" if is_left else "3",
+                    },
+                )
+            elif lname in ("rx78_Null_036_link", "rx78_Null_086_link"):
+                is_left = lname == "rx78_Null_036_link"
+                ET.SubElement(
+                    body_el,
+                    "geom",
+                    {
+                        "class": "collision",
+                        "name": "l_thigh_col" if is_left else "r_thigh_col",
+                        "type": "capsule",
+                        "fromto": fmt_vec(np.array([0.0, 0.0, -0.04, 0.0, 0.0, -0.24]) * l_ratio),
+                        "size": f"{0.072 * l_ratio:.6g}",
+                        "contype": "2" if is_left else "4",
+                        "conaffinity": "5" if is_left else "3",
                     },
                 )
             elif lname == "rx78_Null_083_link":
@@ -745,7 +805,7 @@ def build_rl_models(
                         "type": "sphere",
                         "pos": fmt_vec(np.array([0.0, -0.013, -0.05]) * l_ratio),
                         "size": f"{0.14 * l_ratio:.6g}",
-                        "contype": "2",
+                        "contype": "0",
                         "conaffinity": "1",
                     },
                 )
@@ -759,7 +819,20 @@ def build_rl_models(
                         "type": "sphere",
                         "pos": fmt_vec(np.array([0.0, -0.01, 0.271]) * l_ratio),
                         "size": f"{0.16 * l_ratio:.6g}",
-                        "contype": "2",
+                        "contype": "0",
+                        "conaffinity": "1",
+                    },
+                )
+                ET.SubElement(
+                    body_el,
+                    "geom",
+                    {
+                        "class": "collision",
+                        "name": "head_col",
+                        "type": "sphere",
+                        "pos": fmt_vec(np.array([0.0, 0.023, 0.493]) * l_ratio),
+                        "size": f"{0.105 * l_ratio:.6g}",
+                        "contype": "0",
                         "conaffinity": "1",
                     },
                 )
@@ -773,8 +846,8 @@ def build_rl_models(
             anchor_inertials: Optional[List[Tuple[float, np.ndarray, np.ndarray, np.ndarray]]] = None,
         ) -> None:
             for jname, child in ordered_children(parent_link):
-                # Heels are re-parented rigidly under their corresponding foot link
-                if child in heel_to_foot:
+                # Heels are re-parented rigidly under their corresponding foot link in fixed-17-act mode
+                if not full_dof and child in heel_to_foot:
                     continue
 
                 jel = joints[jname]
@@ -809,15 +882,15 @@ def build_rl_models(
                     emit_rl_subtree(parent_body, child, T_rel, anchor_inertials)
                     continue
 
-                # Bake welded joint rotation into T_rel when omitting <joint>
-                is_active = jtype == "revolute" and jname in rl_joint_set
-                if jtype == "revolute" and not is_active:
+                is_rl_active = jtype == "revolute" and jname in rl_joint_set
+                emit_joint = is_rl_active or (full_dof and jtype == "revolute")
+                if not full_dof and jtype == "revolute" and not is_rl_active:
                     q_weld = welded_angles[jname]
                     axis = parse_vec(jel.find("axis").attrib.get("xyz"), (1.0, 0.0, 0.0))
                     T_rel = T_rel.copy()
                     T_rel[:3, :3] = T_rel[:3, :3] @ axis_angle_to_mat(axis, q_weld)
 
-                if fuse_welded and not is_active:
+                if fuse_welded and not emit_joint:
                     assert anchor_inertials is not None
                     anchor_inertials.append(extract_link_inertial(child, T_rel))
                     emit_rl_subtree(parent_body, child, prefix_tf=T_rel, anchor_inertials=anchor_inertials)
@@ -847,12 +920,18 @@ def build_rl_models(
                         {"name": "torso_imu", "pos": f"0 0 {0.7 * length_scale:.6g}", "size": f"{0.015 * l_ratio:.4g}"},
                     )
 
-                if is_active:
+                if emit_joint:
                     axis = parse_vec(jel.find("axis").attrib.get("xyz"), (1.0, 0.0, 0.0))
                     lim = jel.find("limit")
                     lo = float(lim.attrib["lower"])
                     hi = float(lim.attrib["upper"])
-                    arm, dmp, _, _ = rl_joint_pd(jname)
+                    mim = jel.find("mimic")
+                    is_mimic = mim is not None
+                    if is_rl_active:
+                        arm, dmp, _, _ = rl_joint_pd(jname)
+                        rl_joint_order.append(jname)
+                    else:
+                        arm, dmp, _, _ = joint_params(jname, is_mimic, target_mass, target_height)
                     ET.SubElement(
                         child_body,
                         "joint",
@@ -866,28 +945,36 @@ def build_rl_models(
                             "damping": f"{dmp:.6g}",
                         },
                     )
-                    joint_order.append(jname)
+                    all_joint_order.append(jname)
+                    if is_mimic:
+                        master = mim.attrib["joint"]
+                        mult = float(mim.attrib.get("multiplier", "1.0"))
+                        offset = float(mim.attrib.get("offset", "0.0"))
+                        mimic_specs.append((jname, master, mult, offset))
+                    else:
+                        actuated_specs.append((jname, lo, hi, is_rl_active))
 
                 emit_rl_subtree(child_body, child, anchor_inertials=child_inertials)
 
-                # Attach re-parented heel rigidly inside its foot body
-                for heel_link, (foot_link, _, _) in heel_to_foot.items():
-                    if child == foot_link:
-                        T_hf = heel_rel_tfs[heel_link]
-                        if fuse_welded:
-                            assert child_inertials is not None
-                            child_inertials.append(extract_link_inertial(heel_link, T_hf))
-                        else:
-                            heel_body = ET.SubElement(
-                                child_body,
-                                "body",
-                                {
-                                    "name": heel_link,
-                                    "pos": fmt_vec(T_hf[:3, 3] * length_scale),
-                                    "quat": fmt_vec(mat_to_quat(T_hf[:3, :3])),
-                                },
-                            )
-                            add_rl_link_content(heel_body, heel_link, defer_inertial=False)
+                # Attach re-parented heel rigidly inside its foot body when not full_dof
+                if not full_dof:
+                    for heel_link, (foot_link, _, _) in heel_to_foot.items():
+                        if child == foot_link:
+                            T_hf = heel_rel_tfs[heel_link]
+                            if fuse_welded:
+                                assert child_inertials is not None
+                                child_inertials.append(extract_link_inertial(heel_link, T_hf))
+                            else:
+                                heel_body = ET.SubElement(
+                                    child_body,
+                                    "body",
+                                    {
+                                        "name": heel_link,
+                                        "pos": fmt_vec(T_hf[:3, 3] * length_scale),
+                                        "quat": fmt_vec(mat_to_quat(T_hf[:3, :3])),
+                                    },
+                                )
+                                add_rl_link_content(heel_body, heel_link, defer_inertial=False)
 
                 if fuse_welded:
                     assert child_inertial_el is not None and child_inertials is not None
@@ -938,19 +1025,37 @@ def build_rl_models(
                 "damping": f"{w_dmp:.6g}",
             },
         )
-        joint_order.append("torso_waist_y")
+        rl_joint_order.append("torso_waist_y")
+        all_joint_order.append("torso_waist_y")
+        actuated_specs.append(("torso_waist_y", w_lo, w_hi, True))
         emit_rl_subtree(waist_body, "rx78_Null_018_link", anchor_inertials=waist_inertials)
         if fuse_welded:
             assert waist_inertial_el is not None and waist_inertials is not None
             set_inertial_attrs(waist_inertial_el, combine_inertials(waist_inertials))
 
-        assert joint_order == list(RL_JOINT_NAMES), f"RL joint order mismatch:\n{joint_order}\nvs\n{list(RL_JOINT_NAMES)}"
+        assert rl_joint_order == list(RL_JOINT_NAMES), f"RL joint order mismatch:\n{rl_joint_order}\nvs\n{list(RL_JOINT_NAMES)}"
+
+        if full_dof and mimic_specs:
+            eq_el = ET.SubElement(mj, "equality")
+            for mimic_j, master_j, mult, offset in mimic_specs:
+                ET.SubElement(
+                    eq_el,
+                    "joint",
+                    {
+                        "joint1": mimic_j,
+                        "joint2": master_j,
+                        "polycoef": f"{offset:.6g} {mult:.6g} 0 0 0",
+                        "solref": "0.005 1",
+                        "solimp": "0.95 0.99 0.001",
+                    },
+                )
 
         act_el = ET.SubElement(mj, "actuator")
-        for jn in joint_order:
-            lim = joints[jn].find("limit")
-            lo, hi = float(lim.attrib["lower"]), float(lim.attrib["upper"])
-            _, _, kp, frange = rl_joint_pd(jn)
+        for jn, lo, hi, is_rl in actuated_specs:
+            if is_rl:
+                _, _, kp, frange = rl_joint_pd(jn)
+            else:
+                _, _, kp, frange = joint_params(jn, False, target_mass, target_height)
             ET.SubElement(
                 act_el,
                 "position",
@@ -965,7 +1070,22 @@ def build_rl_models(
                 },
             )
 
-        qpos_home = list(p_pos) + list(pelvis_quat) + [float(x) for x in Q_DEFAULT]
+        mimic_map_rl = {mj_name: (master, mult, off) for mj_name, master, mult, off in mimic_specs}
+        base_angles: Dict[str, float] = {}
+        for jn in all_joint_order:
+            if jn in q_default_map:
+                base_angles[jn] = q_default_map[jn]
+            elif jn not in mimic_map_rl:
+                base_angles[jn] = float(welded_angles.get(jn, 0.0))
+        q_joints_home = [
+            mimic_map_rl[jn][2] + mimic_map_rl[jn][1] * base_angles[mimic_map_rl[jn][0]]
+            if jn in mimic_map_rl
+            else base_angles[jn]
+            for jn in all_joint_order
+        ]
+        ctrl_home = [base_angles[jn] for jn, _, _, _ in actuated_specs]
+
+        qpos_home = list(p_pos) + list(pelvis_quat) + q_joints_home
         kf_el = ET.SubElement(mj, "keyframe")
         ET.SubElement(
             kf_el,
@@ -973,11 +1093,11 @@ def build_rl_models(
             {
                 "name": "home",
                 "qpos": " ".join(f"{x:.6g}" for x in qpos_home),
-                "ctrl": " ".join(f"{float(x):.6g}" for x in Q_DEFAULT),
+                "ctrl": " ".join(f"{x:.6g}" for x in ctrl_home),
             },
         )
         out_path.write_text(prettify(mj), encoding="utf-8")
-        return joint_order
+        return rl_joint_order
 
     # Pass 1: build train XML, measure exact foot sole bottom at Q_DEFAULT via MuJoCo FK, then emit final pair
     build_single_rl_xml(RL_TRAIN_XML_PATH, include_visuals=False)
@@ -1002,16 +1122,25 @@ def build_rl_models(
     home_pelvis_z = float(pelvis_pos[2] - min_foot_z)
     build_single_rl_xml(RL_TRAIN_XML_PATH, include_visuals=False, pelvis_z_override=home_pelvis_z)
     build_single_rl_xml(RL_EVAL_XML_PATH, include_visuals=True, pelvis_z_override=home_pelvis_z)
+    build_single_rl_xml(RL_FULL_EVAL_XML_PATH, include_visuals=True, pelvis_z_override=home_pelvis_z, full_dof=True)
     write_scene_xml(
         RL_EVAL_SCENE_PATH,
         include_file=RL_EVAL_XML_PATH.name,
         target_height=target_height,
         length_scale=length_scale,
         floor_contype="1",
-        floor_conaffinity="2",
+        floor_conaffinity="0",
+    )
+    write_scene_xml(
+        RL_FULL_EVAL_SCENE_PATH,
+        include_file=RL_FULL_EVAL_XML_PATH.name,
+        target_height=target_height,
+        length_scale=length_scale,
+        floor_contype="1",
+        floor_conaffinity="0",
     )
     print(f"RL home pelvis Z at Q_DEFAULT: {home_pelvis_z:.4f} m (min_foot_z adjusted by {-min_foot_z:+.4f} m)")
-    print(f"Wrote {RL_TRAIN_XML_PATH}, {RL_EVAL_XML_PATH}, and {RL_EVAL_SCENE_PATH}")
+    print(f"Wrote {RL_TRAIN_XML_PATH}, {RL_EVAL_XML_PATH}, {RL_EVAL_SCENE_PATH}, {RL_FULL_EVAL_XML_PATH}, and {RL_FULL_EVAL_SCENE_PATH}")
 
 
 def build(target_height: float = 1.80, target_mass: float = 70.0, rl_only: bool = False) -> None:
@@ -1432,6 +1561,7 @@ def build(target_height: float = 1.80, target_mass: float = 70.0, rl_only: bool 
         pelvis_pos=pelvis_pos,
         pelvis_quat=pelvis_quat,
         target_height=target_height,
+        target_mass=target_mass,
         length_scale=length_scale,
         mass_scale=mass_scale,
         inertia_scale=inertia_scale,

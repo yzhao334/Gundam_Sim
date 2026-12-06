@@ -41,6 +41,8 @@ from gundam_rl.config import (
 )
 
 EVAL_SCENE_XML = REPO_ROOT / "models" / "scene_rl_eval.xml"
+FULL_EVAL_SCENE_XML = REPO_ROOT / "models" / "scene_rl_full_eval.xml"
+DEFAULT_POLICY_PATH = REPO_ROOT / "pretrained" / "gundam_v3_walk_17act.npz"
 OUTPUT_DIR = REPO_ROOT / "outputs"
 
 
@@ -118,18 +120,47 @@ def evaluate(
     width: int,
     height: int,
     gait_freq_hz: float = 1.25,
+    full_dof: bool = False,
+    head_yaw: float | None = None,
+    head_pitch: float | None = None,
+    gripper: float | None = None,
 ) -> None:
-    model = mujoco.MjModel.from_xml_path(str(EVAL_SCENE_XML))
+    scene_xml = FULL_EVAL_SCENE_XML if full_dof else EVAL_SCENE_XML
+    model = mujoco.MjModel.from_xml_path(str(scene_xml))
     data = mujoco.MjData(model)
 
     home_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_KEY, "home")
-    assert home_id >= 0, "Expected 'home' keyframe in scene_rl_eval.xml"
+    assert home_id >= 0, f"Expected 'home' keyframe in {scene_xml.name}"
     mujoco.mj_resetDataKeyframe(model, data, home_id)
     mujoco.mj_forward(model, data)
 
-    for idx, jn in enumerate(RL_JOINT_NAMES):
-        assert mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, jn) == idx + 1
-        assert mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, jn) == idx
+    rl_qpos_idx: List[int] = []
+    rl_dof_idx: List[int] = []
+    rl_act_ids: List[int] = []
+    for jn in RL_JOINT_NAMES:
+        jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, jn)
+        aid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, jn)
+        assert jid >= 0 and aid >= 0, f"Missing RL joint/actuator {jn} in {scene_xml.name}"
+        rl_qpos_idx.append(int(model.jnt_qposadr[jid]))
+        rl_dof_idx.append(int(model.jnt_dofadr[jid]))
+        rl_act_ids.append(aid)
+    rl_qpos_arr = np.asarray(rl_qpos_idx, dtype=np.int32)
+    rl_dof_arr = np.asarray(rl_dof_idx, dtype=np.int32)
+    rl_act_arr = np.asarray(rl_act_ids, dtype=np.int32)
+
+    def _set_extra_act(name: str, val: float) -> None:
+        aid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
+        if aid >= 0:
+            lo, hi = model.actuator_ctrlrange[aid]
+            data.ctrl[aid] = float(np.clip(val, lo, hi))
+
+    if head_yaw is not None:
+        _set_extra_act("head_neck_y", head_yaw)
+    if head_pitch is not None:
+        _set_extra_act("head_neck_p", head_pitch)
+    if gripper is not None:
+        _set_extra_act("larm_gripper", gripper)
+        _set_extra_act("rarm_gripper", gripper)
 
     policy = load_policy(policy_arg)
     cmd = np.array([cmd_vx, cmd_vy, cmd_yaw], dtype=np.float32)
@@ -143,13 +174,13 @@ def evaluate(
             pelvis_quat=data.qpos[3:7],
             ang_vel_local=data.qvel[3:6],
             cmd=cmd,
-            q_joints=data.qpos[7 : 7 + NUM_JOINTS],
-            dq_joints=data.qvel[6 : 6 + NUM_JOINTS],
+            q_joints=data.qpos[rl_qpos_arr],
+            dq_joints=data.qvel[rl_dof_arr],
             prev_action=prev_action,
             phase=phase,
         )
         action = np.asarray(policy(obs), dtype=np.float32)
-        data.ctrl[:] = action_to_ctrl_np(action)
+        data.ctrl[rl_act_arr] = action_to_ctrl_np(action)
         for _ in range(CTRL_SUBSTEPS):
             mujoco.mj_step(model, data)
         prev_action = action
@@ -241,11 +272,16 @@ def evaluate(
 
 
 def main() -> None:
+    default_policy = str(DEFAULT_POLICY_PATH) if DEFAULT_POLICY_PATH.exists() else "zero"
     parser = argparse.ArgumentParser(description="Evaluate an exported RX-78 Gundam RL policy in MuJoCo.")
-    parser.add_argument("--policy", default="zero", help="Path to exported .npz policy, or 'zero' / 'random'.")
-    parser.add_argument("--cmd-vx", type=float, default=0.6, help="Forward velocity command (m/s).")
-    parser.add_argument("--cmd-vy", type=float, default=0.0, help="Lateral velocity command (m/s).")
-    parser.add_argument("--cmd-yaw", type=float, default=0.0, help="Yaw rate command (rad/s).")
+    parser.add_argument("--policy", default=default_policy, help="Path to exported .npz policy, or 'zero' / 'random'.")
+    parser.add_argument("--cmd-vx", type=float, default=0.5, help="Forward velocity command in [-0.20, +0.85] m/s.")
+    parser.add_argument("--cmd-vy", type=float, default=0.0, help="Lateral velocity command in [-0.20, +0.20] m/s.")
+    parser.add_argument("--cmd-yaw", type=float, default=0.0, help="Yaw rate command in [-0.60, +0.60] rad/s.")
+    parser.add_argument("--full-dof", action="store_true", help="Use hybrid 44-DOF scene so extra actuators (head, grippers, wrists) remain manually controllable.")
+    parser.add_argument("--head-yaw", type=float, default=None, help="Initial head_neck_y target (rad) with --full-dof.")
+    parser.add_argument("--head-pitch", type=float, default=None, help="Initial head_neck_p target (rad) with --full-dof.")
+    parser.add_argument("--gripper", type=float, default=None, help="Initial gripper target (rad) with --full-dof.")
     parser.add_argument("--duration", type=float, default=10.0, help="Headless eval duration in seconds.")
     parser.add_argument("--speed", type=float, default=1.0, help="Playback speed multiplier.")
     parser.add_argument("--track-camera", action=argparse.BooleanOptionalAction, default=True)
@@ -271,6 +307,10 @@ def main() -> None:
         fps=args.fps,
         width=args.width,
         height=args.height,
+        full_dof=args.full_dof,
+        head_yaw=args.head_yaw,
+        head_pitch=args.head_pitch,
+        gripper=args.gripper,
     )
 
 

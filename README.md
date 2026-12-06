@@ -46,25 +46,38 @@ MuJoCo simulation of the **RX-78 Gundam** humanoid converted from the [GUNDAM GL
 Tracked in git:
 ```text
 gundam_sim/
-├── pyproject.toml          # Project metadata & dependencies (mujoco, imageio, numpy, pillow)
-├── uv.lock                 # Locked dependency versions
+├── pyproject.toml                       # Project metadata & dependencies (mujoco, imageio, numpy, pillow)
+├── uv.lock                              # Locked dependency versions
 ├── README.md
 ├── docs/
-│   ├── demo_wave.gif       # Inline README wave preview (384x288)
-│   ├── demo_wave.mp4       # H.264 wave video (768x576 @ 30 fps)
-│   ├── demo_walk.gif       # Inline README walking preview (384x288)
-│   └── demo_walk.mp4       # H.264 walking video (768x576 @ 30 fps)
+│   ├── demo_wave.gif                    # Inline README wave preview (384x288)
+│   ├── demo_wave.mp4                    # H.264 wave video (768x576 @ 30 fps)
+│   ├── demo_walk.gif                    # Inline README walking preview (384x288)
+│   └── demo_walk.mp4                    # H.264 walking video (768x576 @ 30 fps)
+├── gundam_rl/
+│   ├── __init__.py                      # RL package exports
+│   ├── compat.py                        # JAX >= 0.11 / Brax compatibility shim
+│   ├── config.py                        # 17-action / 21-joint RL config & pure-NumPy PolicyNP
+│   ├── export.py                        # Brax <-> portable .npz checkpoint export/warm-start
+│   └── mjx_env.py                       # MuJoCo Playground (MjxEnv) walking environment
+├── notebooks/
+│   ├── train_walk_mjx.ipynb             # v3 Colab T4 PPO training notebook (from scratch)
+│   └── train_walk_mjx_v4.ipynb          # v4 Colab T4 PPO fine-tuning notebook (warm-start from v3)
+├── pretrained/
+│   └── gundam_v3_walk_17act.npz         # Included v3 walking policy (~483 KB) for instant eval & warm-start
 └── scripts/
-    ├── build_mjcf.py       # Converts upstream URDF/DAE -> assets/ & models/
-    ├── test_sim.py         # Standing, articulation, mimic, and render checks
-    └── demo_walk.py        # Interactive, headless, and video-recording walking demo
+    ├── build_mjcf.py                    # Converts upstream URDF/DAE -> assets/ & models/ (open-loop + RL XMLs)
+    ├── eval_policy.py                   # Pure-NumPy local evaluation (17-act RL or --full-dof manual control)
+    ├── test_sim.py                      # Standing, articulation, mimic, and render checks
+    └── demo_walk.py                     # Interactive, headless, and video-recording open-loop walking demo
 ```
 
 Generated locally (git-ignored):
 - `reference/gundam_robot/` — Upstream ROS repository (`gundam-global-challenge/gundam_robot`)
 - `assets/meshes/visual/` — `161` converted `.obj` submeshes
-- `models/` — Generated `gundam_rx78.xml` and `scene.xml`
-- `outputs/` — Rendered PNG snapshots and `walk_filmstrip.png`
+- `models/` — Generated open-loop (`gundam_rx78.xml`, `scene.xml`) and RL (`gundam_rx78_rl_train.xml`, `scene_rl_eval.xml`, `scene_rl_full_eval.xml`) MJCFs
+- `outputs/` — Rendered PNG snapshots, previews, and MP4/GIF recordings
+- `checkpoints/` — Local storage for downloaded Colab `.npz` policies and `metrics.csv`
 
 ---
 
@@ -98,6 +111,63 @@ uv run python scripts/build_mjcf.py
 # Optional: customize target height (m) and mass (kg)
 uv run python scripts/build_mjcf.py --target-height 1.80 --target-mass 70.0
 ```
+
+---
+
+## RL Walking Policy: Quick Local Evaluation (`scripts/eval_policy.py`)
+
+A pre-trained **17-action closed-loop walking policy** (`pretrained/gundam_v3_walk_17act.npz`, pure NumPy — no JAX/GPU required locally) is included in the repository.
+
+### 1. Run Immediately (Pretrained `v3` Policy)
+After running `uv sync` and `uv run python scripts/build_mjcf.py`:
+```bash
+# Interactive 3D viewer: walk forward at 0.5 m/s (default policy = pretrained/gundam_v3_walk_17act.npz)
+uv run python scripts/eval_policy.py --cmd-vx 0.5
+
+# Stand still / walk backward / strafe left / turn while walking
+uv run python scripts/eval_policy.py --cmd-vx 0.0
+uv run python scripts/eval_policy.py --cmd-vx 0.5 --cmd-yaw 0.4
+uv run python scripts/eval_policy.py --cmd-vx 0.0 --cmd-vy 0.15
+
+# Evaluate a custom checkpoint downloaded from Google Drive (save into checkpoints/)
+uv run python scripts/eval_policy.py --policy checkpoints/policy_best.npz --cmd-vx 0.5
+
+# Headless MP4 recording (saved to outputs/)
+uv run python scripts/eval_policy.py --headless --cmd-vx 0.5 --duration 8.0 --record outputs/rl_walk.mp4
+```
+
+### 2. Supported Velocity Command Ranges (`50 Hz` Closed-Loop Control)
+Commands are specified in the **robot heading frame** (`+X` forward, `+Y` left, `+Z` CCW yaw):
+
+| Flag | Meaning | Trained Command Range | Example |
+| :--- | :--- | :---: | :--- |
+| `--cmd-vx` | Forward / backward speed (`m/s`) | **`[-0.20, +0.85]`** | `--cmd-vx 0.5` |
+| `--cmd-vy` | Lateral strafe speed (`m/s`, `+` left / `-` right) | **`[-0.20, +0.20]`** | `--cmd-vy 0.15` |
+| `--cmd-yaw` | Turning yaw rate (`rad/s`, `+` CCW left / `-` CW right) | **`[-0.60, +0.60]`** | `--cmd-yaw 0.4` |
+
+*(Stand still by setting `--cmd-vx 0.0 --cmd-vy 0.0 --cmd-yaw 0.0`.)*
+
+### 3. Hybrid Full-DOF Manual Control (`--full-dof`)
+To manually pose the **head, grippers, wrists, waist pitch/roll, or shoulder roll/yaw** live in MuJoCo's Control panel while the RL walking policy balances the legs beneath:
+```bash
+uv run python scripts/eval_policy.py --full-dof --cmd-vx 0.5
+# Or initialize head look & grippers from CLI:
+uv run python scripts/eval_policy.py --full-dof --cmd-vx 0.5 --head-yaw 0.5 --head-pitch -0.2 --gripper 0.2
+```
+
+---
+
+## RL Walking Training Pipeline (MuJoCo Playground + Colab T4 GPU)
+
+Training uses **MuJoCo Playground (`MjxEnv`)**, **MJX (`impl="jax"`)**, and **Brax PPO** on free Google Colab **T4 GPU** runtimes with crash-safe **Google Drive checkpointing & auto-resume**:
+- **Action / Observation Space:** `17` actions (`12` leg + `1` waist yaw + `2` shoulder pitch + `2` coupled elbow actions driving `21` active physical hinge joints with calibrated closed-loop PD gains) and `70`-dim heading-frame observations (`ang_vel`, `gravity`, `cmd`, `q_rel`, `dq`, `last_act`, `phase_sin_cos`).
+- **Matched Fast Training XML (`models/gundam_rx78_rl_train.xml`):** Fuses the `61` welded rigid sub-links into the `23` movable bodies via exact Steiner's theorem and uses lightweight left-vs-right leg capsule self-collisions + floor spheres so `4096` parallel environments run efficiently on a single T4 GPU.
+- **Notebooks:**
+  - `notebooks/train_walk_mjx.ipynb` — `v3` training from scratch (`RUN_NAME = "gundam_v3_walk_17act"`).
+  - `notebooks/train_walk_mjx_v4.ipynb` — `v4` fine-tuning warm-started directly from git-tracked `pretrained/gundam_v3_walk_17act.npz` (adds leg capsule self-collisions, one-sided lateral foot clearance, upright anti-lean posture, contralateral arm swing, sharper yaw tracking, and automatic `runtime.unassign()` disconnect at completion).
+
+Launch `v4` directly in Colab:
+`https://colab.research.google.com/github/yzhao334/Gundam_Sim/blob/main/notebooks/train_walk_mjx_v4.ipynb`
 
 ---
 

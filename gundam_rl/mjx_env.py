@@ -54,19 +54,20 @@ def default_config() -> config_dict.ConfigDict:
         reward_config=config_dict.create(
             scales=config_dict.create(
                 track_lin=4.5,
-                track_ang=1.2,
-                upright=-3.0,
+                track_ang=2.5,
+                upright=-10.0,
                 vz=-0.5,
-                ang_xy=-0.15,
+                ang_xy=-0.35,
                 height=-4.0,
                 gait_ref=1.8,
+                arm_swing=0.8,
                 phase_contact=0.8,
                 swing_height=2.0,
                 air_time=1.0,
                 foot_slip=-0.25,
-                foot_sep=-2.0,
+                foot_sep=-4.0,
                 stand_pose=-0.5,
-                hip_reg=-0.10,
+                hip_reg=-0.15,
                 arm_reg=-0.05,
                 action_rate=-0.04,
                 torque=-1e-5,
@@ -147,7 +148,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         self._l_foot_size = jp.asarray(self._mj_model.geom_size[self._l_foot_geom], dtype=jp.float32)
         self._r_foot_size = jp.asarray(self._mj_model.geom_size[self._r_foot_geom], dtype=jp.float32)
 
-        self._hip_roll_yaw_idx = jp.array([1, 2, 7, 8], dtype=jp.int32)
+        self._hip_roll_idx = jp.array([1, 8], dtype=jp.int32)
         self._leg_pitch_idx = jp.array([0, 3, 4, 5, 7, 10, 11, 12], dtype=jp.int32)
         self._arm_idx = jp.array([15, 16, 17, 18, 19, 20], dtype=jp.int32)
 
@@ -242,6 +243,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             "reward/track_lin": jp.array(0.0, dtype=jp.float32),
             "reward/track_ang": jp.array(0.0, dtype=jp.float32),
             "reward/gait_ref": jp.array(0.0, dtype=jp.float32),
+            "reward/arm_swing": jp.array(0.0, dtype=jp.float32),
             "reward/phase_contact": jp.array(0.0, dtype=jp.float32),
             "reward/swing_height": jp.array(0.0, dtype=jp.float32),
             "reward/air_time": jp.array(0.0, dtype=jp.float32),
@@ -272,10 +274,10 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         lin_err = jp.sum(jp.square(lin_vel_heading[:2] - cmd[:2]))
         ang_err = jp.square(ang_vel_heading[2] - cmd[2])
         r_track_lin = sc.track_lin * jp.exp(-lin_err / 0.15)
-        r_track_ang = sc.track_ang * jp.exp(-ang_err / 0.25)
+        r_track_ang = sc.track_ang * jp.exp(-ang_err / 0.08)
 
-        # 2. Posture, vertical velocity & height
-        r_upright = sc.upright * jp.sum(jp.square(grav_heading[:2]))
+        # 2. Posture (slight +0.04 rad forward torso lean to prevent backward tilt), vertical velocity & height
+        r_upright = sc.upright * (jp.square(grav_heading[0] - 0.04) + jp.square(grav_heading[1]))
         r_vz = sc.vz * jp.square(lin_vel_heading[2])
         r_ang_xy = sc.ang_xy * jp.sum(jp.square(ang_vel_heading[:2]))
         r_height = sc.height * jp.square(data.qpos[2] - self._target_z)
@@ -311,6 +313,18 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             jp.array(0.0, dtype=jp.float32),
         )
 
+        dl_sh = 0.28 * speed_amp * sin_ph
+        dr_sh = -0.28 * speed_amp * sin_ph
+        dl_el = -0.12 * speed_amp * r_swing
+        dr_el = -0.12 * speed_amp * l_swing
+        ref_arm_delta = jp.array([dl_sh, dl_el, dl_el, dr_sh, dr_el, dr_el], dtype=jp.float32)
+        arm_swing_err = jp.sum(jp.square(q_diff[self._arm_idx] - ref_arm_delta))
+        r_arm_swing = jp.where(
+            is_moving,
+            sc.arm_swing * jp.exp(-arm_swing_err / 0.4),
+            jp.array(0.0, dtype=jp.float32),
+        )
+
         l_match = jp.where(sin_ph > 0.1, (~l_con).astype(jp.float32), jp.where(sin_ph < -0.1, l_con.astype(jp.float32), 0.5))
         r_match = jp.where(sin_ph < -0.1, (~r_con).astype(jp.float32), jp.where(sin_ph > 0.1, r_con.astype(jp.float32), 0.5))
         r_phase_contact = jp.where(is_moving, sc.phase_contact * 0.5 * (l_match + r_match), jp.array(0.0, dtype=jp.float32))
@@ -335,13 +349,16 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         r_vel_sq = jp.sum(jp.square((r_foot_xy - info["last_r_foot_xy"]) / self.dt))
         r_foot_slip = sc.foot_slip * (l_con.astype(jp.float32) * l_vel_sq + r_con.astype(jp.float32) * r_vel_sq)
 
-        foot_dist_xy = jp.linalg.norm(l_foot_xy - r_foot_xy)
-        r_foot_sep = jp.where(foot_dist_xy < 0.18, sc.foot_sep * (0.18 - foot_dist_xy), jp.array(0.0, dtype=jp.float32))
+        l_foot_pos = data.xpos[self._l_foot_body]
+        r_foot_pos = data.xpos[self._r_foot_body]
+        foot_delta_h = _pelvis_to_heading(_quat_rotate_inv(pelvis_quat, l_foot_pos - r_foot_pos))
+        lat_sep = foot_delta_h[1]
+        r_foot_sep = jp.where(lat_sep < 0.25, sc.foot_sep * (0.25 - lat_sep), jp.array(0.0, dtype=jp.float32))
 
         # 4. Stand-still & smoothness penalties
         r_stand_pose = jp.where(~is_moving, sc.stand_pose * jp.sum(jp.square(q_diff)), jp.array(0.0, dtype=jp.float32))
-        r_hip_reg = sc.hip_reg * jp.sum(jp.square(q_diff[self._hip_roll_yaw_idx]))
-        r_arm_reg = sc.arm_reg * jp.sum(jp.square(q_diff[self._arm_idx]))
+        r_hip_reg = sc.hip_reg * jp.sum(jp.square(q_diff[self._hip_roll_idx]))
+        r_arm_reg = jp.where(~is_moving, sc.arm_reg * jp.sum(jp.square(q_diff[self._arm_idx])), jp.array(0.0, dtype=jp.float32))
         r_act_rate = sc.action_rate * jp.sum(jp.square(act - info["last_act"]))
         r_torque = sc.torque * jp.sum(jp.square(data.actuator_force))
         r_dq = sc.dq * jp.sum(jp.square(dq_joints))
@@ -359,6 +376,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             + r_ang_xy
             + r_height
             + r_gait_ref
+            + r_arm_swing
             + r_phase_contact
             + r_swing_height
             + r_air_time
@@ -398,6 +416,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             "reward/track_lin": jp.asarray(r_track_lin, dtype=jp.float32),
             "reward/track_ang": jp.asarray(r_track_ang, dtype=jp.float32),
             "reward/gait_ref": jp.asarray(r_gait_ref, dtype=jp.float32),
+            "reward/arm_swing": jp.asarray(r_arm_swing, dtype=jp.float32),
             "reward/phase_contact": jp.asarray(r_phase_contact, dtype=jp.float32),
             "reward/swing_height": jp.asarray(r_swing_height, dtype=jp.float32),
             "reward/air_time": jp.asarray(r_air_time, dtype=jp.float32),

@@ -131,8 +131,26 @@ def evaluate(
 
     home_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_KEY, "home")
     assert home_id >= 0, f"Expected 'home' keyframe in {scene_xml.name}"
-    mujoco.mj_resetDataKeyframe(model, data, home_id)
-    mujoco.mj_forward(model, data)
+
+    def _set_extra_act(name: str, val: float) -> None:
+        aid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
+        if aid >= 0:
+            lo, hi = model.actuator_ctrlrange[aid]
+            data.ctrl[aid] = float(np.clip(val, lo, hi))
+
+    def reset_to_home() -> None:
+        """Reset state to the matched 'home' keyframe (preserving RL_WELDED_ANGLES) and CLI overrides."""
+        mujoco.mj_resetDataKeyframe(model, data, home_id)
+        if head_yaw is not None:
+            _set_extra_act("head_neck_y", head_yaw)
+        if head_pitch is not None:
+            _set_extra_act("head_neck_p", head_pitch)
+        if gripper is not None:
+            _set_extra_act("larm_gripper", gripper)
+            _set_extra_act("rarm_gripper", gripper)
+        mujoco.mj_forward(model, data)
+
+    reset_to_home()
 
     rl_qpos_idx: List[int] = []
     rl_dof_idx: List[int] = []
@@ -147,20 +165,6 @@ def evaluate(
     rl_qpos_arr = np.asarray(rl_qpos_idx, dtype=np.int32)
     rl_dof_arr = np.asarray(rl_dof_idx, dtype=np.int32)
     rl_act_arr = np.asarray(rl_act_ids, dtype=np.int32)
-
-    def _set_extra_act(name: str, val: float) -> None:
-        aid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
-        if aid >= 0:
-            lo, hi = model.actuator_ctrlrange[aid]
-            data.ctrl[aid] = float(np.clip(val, lo, hi))
-
-    if head_yaw is not None:
-        _set_extra_act("head_neck_y", head_yaw)
-    if head_pitch is not None:
-        _set_extra_act("head_neck_p", head_pitch)
-    if gripper is not None:
-        _set_extra_act("larm_gripper", gripper)
-        _set_extra_act("rarm_gripper", gripper)
 
     policy = load_policy(policy_arg)
     cmd = np.array([cmd_vx, cmd_vy, cmd_yaw], dtype=np.float32)
@@ -253,9 +257,16 @@ def evaluate(
             v.cam.azimuth = 135.0
             v.cam.elevation = -12.0
             next_log_t = 1.0
+            last_sim_t = float(data.time)
             while v.is_running():
                 t0 = time.perf_counter()
+                if float(data.time) < last_sim_t - 1e-9:
+                    reset_to_home()
+                    prev_action = np.zeros(NUM_ACTIONS, dtype=np.float32)
+                    phase = 0.0
+                    next_log_t = 1.0
                 v_local = step_control()
+                last_sim_t = float(data.time)
                 if track_camera:
                     v.cam.lookat[0] = float(data.qpos[0])
                     v.cam.lookat[1] = float(data.qpos[1])

@@ -310,6 +310,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         next_phase = (info["phase"] + self._gait_freq * self.dt) % 1.0
 
         next_info: Dict[str, Any] = {
+            **state.info,
             "rng": rng,
             "cmd": next_cmd,
             "last_act": act,
@@ -320,6 +321,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         }
         obs = self._get_obs(data, next_info)
         metrics: Dict[str, jax.Array] = {
+            **state.metrics,
             "reward/track_lin": r_track_lin,
             "reward/track_ang": r_track_ang,
             "reward/air_time": r_air_time,
@@ -327,4 +329,4 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             "pelvis_z": data.qpos[2],
             "vx_body": lin_vel_local[0],
         }
-        return mjx_env.State(data=data, obs=obs, reward=reward, done=done, metrics=metrics, info=next_info)
+        return state.replace(data=data, obs=obs, reward=reward, done=done, metrics=metrics, info=next_info)

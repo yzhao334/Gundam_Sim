@@ -10,7 +10,17 @@ import jax.numpy as jp
 import mujoco
 from ml_collections import config_dict
 from mujoco import mjx
-from mujoco_playground._src import mjx_env
+try:
+    from mujoco_playground._src import mjx_env
+except ImportError:
+    try:
+        from mujoco_playground.rss2025._src import mjx_env
+    except ImportError as exc:
+        raise ImportError(
+            "mujoco_playground MJX environment module not found. "
+            'Install a JAX/MJX-compatible release (`pip install "playground<1.0"`) '
+            "and restart the Colab runtime."
+        ) from exc
 
 from gundam_rl.config import (
     ACTION_SCALE,
@@ -35,6 +45,7 @@ def default_config() -> config_dict.ConfigDict:
         sim_dt=SIM_DT,
         episode_length=1000,
         action_repeat=1,
+        impl="jax",
         gait_freq_hz=1.25,
         reward_config=config_dict.create(
             scales=config_dict.create(
@@ -93,7 +104,10 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         self._xml_path = str(xml_path)
         self._mj_model = mujoco.MjModel.from_xml_path(self._xml_path)
         self._mj_model.opt.timestep = self._config.sim_dt
-        self._mjx_model = mjx.put_model(self._mj_model)
+        try:
+            self._mjx_model = mjx.put_model(self._mj_model, impl=self._config.impl)
+        except TypeError:
+            self._mjx_model = mjx.put_model(self._mj_model)
         self._gait_freq = float(self._config.gait_freq_hz)
 
         # Keyframe 'home' stores the slightly bent standing configuration on z=0.
@@ -167,6 +181,16 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         r_bottom_z = data.geom_xpos[self._r_foot_geom, 2] - self._r_foot_hz
         return l_bottom_z < 0.015, r_bottom_z < 0.015
 
+    def _init_data(self, qpos: jax.Array, qvel: jax.Array, ctrl: jax.Array) -> mjx.Data:
+        if hasattr(mjx_env, "init"):
+            return mjx_env.init(self._mjx_model, qpos=qpos, qvel=qvel, ctrl=ctrl)
+        try:
+            data = mjx.make_data(self._mj_model, impl=self._config.impl)
+        except TypeError:
+            data = mjx.make_data(self._mjx_model)
+        data = data.replace(qpos=qpos, qvel=qvel, ctrl=ctrl)
+        return mjx.forward(self._mjx_model, data)
+
     def reset(self, rng: jax.Array) -> mjx_env.State:
         rng, k_yaw, k_q, k_dq, k_cmd, k_ph = jax.random.split(rng, 6)
 
@@ -181,7 +205,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         dq_noise = jax.random.uniform(k_dq, shape=(NUM_JOINTS,), minval=-0.05, maxval=0.05)
         qvel = qvel.at[6 : 6 + NUM_JOINTS].set(dq_noise)
 
-        data = mjx_env.init(self._mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7 : 7 + NUM_JOINTS])
+        data = self._init_data(qpos=qpos, qvel=qvel, ctrl=qpos[7 : 7 + NUM_JOINTS])
 
         info: Dict[str, Any] = {
             "rng": rng,

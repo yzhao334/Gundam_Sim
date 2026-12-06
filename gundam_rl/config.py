@@ -71,12 +71,12 @@ ACTION_TO_JOINT_INDICES: Tuple[int, ...] = (
     15, 16, 16,                # right arm (rarm_elbow -> idx 16)
 )
 
-# Slightly bent athletic standing pose for 21 physical joints (rad).
-# Note: knees bend +0.25 + +0.25 = +0.50 rad; hip -0.25 & ankle -0.25 keep soles flat on floor.
+# Passively balanced athletic standing pose for 21 physical joints (rad).
+# Note: knees bend +0.17 + +0.17 = +0.34 rad; hip -0.25 & ankle -0.09 balance the heavy shins upright.
 Q_DEFAULT: np.ndarray = np.array(
     [
-        -0.25, 0.0, 0.0, 0.25, 0.25, -0.25, 0.0,   # left leg
-        -0.25, 0.0, 0.0, 0.25, 0.25, -0.25, 0.0,   # right leg
+        -0.25, 0.0, 0.0, 0.17, 0.17, -0.09, 0.0,   # left leg
+        -0.25, 0.0, 0.0, 0.17, 0.17, -0.09, 0.0,   # right leg
         0.0,                                       # torso_waist_y
         0.05, -0.20, -0.20,                        # left arm
         0.05, -0.20, -0.20,                        # right arm
@@ -87,11 +87,11 @@ Q_DEFAULT: np.ndarray = np.array(
 # Policy action scale (rad) around Q_DEFAULT for each of the 17 actions.
 ACTION_SCALE: np.ndarray = np.array(
     [
-        0.35, 0.35, 0.35, 0.35, 0.35, 0.35,  # left leg
-        0.35, 0.35, 0.35, 0.35, 0.35, 0.35,  # right leg
+        0.60, 0.40, 0.40, 0.60, 0.50, 0.40,  # left leg
+        0.60, 0.40, 0.40, 0.60, 0.50, 0.40,  # right leg
         0.20,                                # torso_waist_y
-        0.35, 0.35,                          # left arm
-        0.35, 0.35,                          # right arm
+        0.40, 0.40,                          # left arm
+        0.40, 0.40,                          # right arm
     ],
     dtype=np.float32,
 )

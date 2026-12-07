@@ -62,7 +62,7 @@ gundam_sim/
 │   └── mjx_env.py                       # MuJoCo Playground (MjxEnv) walking environment
 ├── notebooks/
 │   ├── train_walk_mjx.ipynb             # v3 Colab T4 PPO training notebook (from scratch)
-│   └── train_walk_mjx_v4.ipynb          # v4 Colab T4 PPO training notebook (from scratch, 8192 envs, optional warm-start)
+│   └── train_walk_mjx_v4.ipynb          # v4 Colab L4 PPO training notebook (from scratch, 16384 envs on L4 / 8192 on T4)
 ├── pretrained/
 │   └── gundam_v3_walk_17act.npz         # Included v3 walking policy (~483 KB) for instant eval & warm-start
 └── scripts/
@@ -158,14 +158,14 @@ uv run python scripts/eval_policy.py --full-dof --cmd-vx 0.5 --head-yaw 0.5 --he
 
 ---
 
-## RL Walking Training Pipeline (MuJoCo Playground + Colab T4 GPU)
+## RL Walking Training Pipeline (MuJoCo Playground + Colab GPU)
 
-Training uses **MuJoCo Playground (`MjxEnv`)**, **MJX (`impl="jax"`)**, and **Brax PPO** on free Google Colab **T4 GPU** runtimes with crash-safe **Google Drive checkpointing & auto-resume**:
+Training uses **MuJoCo Playground (`MjxEnv`)**, **MJX (`impl="jax"`)**, and **Brax PPO** on Google Colab (**L4 GPU** recommended for `v4`; free **T4 GPU** for `v3`) with crash-safe **Google Drive checkpointing & auto-resume**:
 - **Action / Observation Space:** `17` actions (`12` leg + `1` waist yaw + `2` shoulder pitch + `2` coupled elbow actions driving `21` active physical hinge joints with calibrated closed-loop PD gains) and `70`-dim heading-frame observations (`ang_vel`, `gravity`, `cmd`, `q_rel`, `dq`, `last_act`, `phase_sin_cos`).
-- **Matched Fast Training XML (`models/gundam_rx78_rl_train.xml`):** Fuses the `61` welded rigid sub-links into the `23` movable bodies via exact Steiner's theorem, symmetrizes L/R limb and torso inertials, and uses lightweight foot box-to-box, leg, and arm self-collisions + upper-body spheres so `8192` parallel environments run efficiently on a single T4 GPU.
+- **Matched Fast Training XML (`models/gundam_rx78_rl_train.xml`):** Fuses the `61` welded rigid sub-links into the `23` movable bodies via exact Steiner's theorem, symmetrizes L/R limb and torso inertials, and uses lightweight foot box-to-box, leg, and arm self-collisions + upper-body spheres so `16384` parallel environments run efficiently on a Colab **L4 GPU** (auto-scaling to `8192` on free T4 `15 GB`).
 - **Notebooks:**
-  - `notebooks/train_walk_mjx.ipynb` — `v3` training from scratch (`RUN_NAME = "gundam_v3_walk_17act"`).
-  - `notebooks/train_walk_mjx_v4.ipynb` — `v4` from-scratch training (`RUN_NAME = "gundam_v4b_scratch_17act"`, `num_envs = 8192`) with L/R symmetrized inertials, natural `±0.03 rad` stance clearance, anti-toe-in hip-yaw alignment, foot box-to-box / leg / arm self-collisions, safety foot clearance guardrail, upright posture, and contralateral arm swing. Set `TOTAL_TIMESTEPS` in Cell 3 (default `120_000_000`; raise anytime and re-run to extend training with global-step checkpoints and continuous `metrics.csv`) and use **Runtime -> Run all** with `AUTO_DISCONNECT = True` so Cell 7 releases the Colab GPU automatically via `runtime.unassign()`.
+  - `notebooks/train_walk_mjx.ipynb` — `v3` training from scratch on Colab T4 (`RUN_NAME = "gundam_v3_walk_17act"`).
+  - `notebooks/train_walk_mjx_v4.ipynb` — `v4` from-scratch training (`RUN_NAME = "gundam_v4b_scratch_17act"`, recommended **L4 GPU** with `num_envs = 16384`, auto-scaling to `8192` on T4) with L/R symmetrized inertials, natural `±0.03 rad` stance clearance, anti-toe-in hip-yaw alignment, foot box-to-box / leg / arm self-collisions, safety foot clearance guardrail, upright posture, and contralateral arm swing. Set `TOTAL_TIMESTEPS` in Cell 3 (default `120_000_000`; raise anytime and re-run to extend training with global-step checkpoints and continuous `metrics.csv`) and use **Runtime -> Run all** with `AUTO_DISCONNECT = True` so Cell 7 releases the Colab GPU automatically via `runtime.unassign()`.
 
 Launch `v4` directly in Colab:
 `https://colab.research.google.com/github/yzhao334/Gundam_Sim/blob/main/notebooks/train_walk_mjx_v4.ipynb`

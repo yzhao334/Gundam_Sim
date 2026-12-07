@@ -53,7 +53,10 @@ YAW_RANGE = (-0.60, 0.60)
 HEAD_YAW_RANGE = (-1.57, 1.57)
 HEAD_PITCH_RANGE = (-0.52, 0.52)
 
-# GLFW arrow keycodes forwarded by MuJoCo passive viewer key_callback.
+# GLFW special / punctuation keycodes forwarded by MuJoCo passive viewer key_callback.
+GLFW_KEY_ENTER = 257
+GLFW_KEY_COMMA = 44
+GLFW_KEY_PERIOD = 46
 GLFW_KEY_RIGHT = 262
 GLFW_KEY_LEFT = 263
 GLFW_KEY_DOWN = 264
@@ -146,24 +149,26 @@ class TeleopState:
     gripper: float = 0.85
     reset_requested: bool = False
     relock_heading_requested: bool = False
+    hud_dirty: bool = True
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def handle_key(self, keycode: int) -> None:
         """Handle a GLFW keycode pressed inside the MuJoCo viewer."""
         with self._lock:
+            handled = True
             if keycode in (ord("W"), GLFW_KEY_UP):
                 self.cmd_vx = float(np.clip(round(self.cmd_vx + 0.10, 3), *VX_RANGE))
             elif keycode in (ord("S"), GLFW_KEY_DOWN):
                 self.cmd_vx = float(np.clip(round(self.cmd_vx - 0.10, 3), *VX_RANGE))
-            elif keycode == ord("A"):
+            elif keycode in (ord("A"), GLFW_KEY_COMMA):
                 self.cmd_vy = float(np.clip(round(self.cmd_vy + 0.05, 3), *VY_RANGE))
-            elif keycode == ord("D"):
+            elif keycode in (ord("D"), GLFW_KEY_PERIOD):
                 self.cmd_vy = float(np.clip(round(self.cmd_vy - 0.05, 3), *VY_RANGE))
             elif keycode in (ord("Q"), GLFW_KEY_LEFT):
                 self.cmd_yaw = float(np.clip(round(self.cmd_yaw + 0.15, 3), *YAW_RANGE))
             elif keycode in (ord("E"), GLFW_KEY_RIGHT):
                 self.cmd_yaw = float(np.clip(round(self.cmd_yaw - 0.15, 3), *YAW_RANGE))
-            elif keycode == ord("X"):
+            elif keycode in (ord("X"), GLFW_KEY_ENTER):
                 self.cmd_vx = 0.0
                 self.cmd_vy = 0.0
                 self.cmd_yaw = 0.0
@@ -187,9 +192,15 @@ class TeleopState:
                     self.head_pitch = float(np.clip(round(self.head_pitch - 0.10, 3), *HEAD_PITCH_RANGE))
                 elif keycode == ord("G"):
                     self.gripper = 0.10 if self.gripper > 0.45 else 0.85
+                else:
+                    handled = False
+            else:
+                handled = False
+            if handled:
+                self.hud_dirty = True
 
-    def snapshot(self) -> Tuple[float, float, float, bool, bool, float, float, float, bool, bool]:
-        """Atomically read targets and consume one-shot reset/relock flags."""
+    def snapshot(self) -> Tuple[float, float, float, bool, bool, float, float, float, bool, bool, bool]:
+        """Atomically read targets and consume one-shot reset/relock/hud_dirty flags."""
         with self._lock:
             out = (
                 self.cmd_vx,
@@ -202,9 +213,11 @@ class TeleopState:
                 self.gripper,
                 self.reset_requested,
                 self.relock_heading_requested,
+                self.hud_dirty,
             )
             self.reset_requested = False
             self.relock_heading_requested = False
+            self.hud_dirty = False
             return out
 
 
@@ -226,7 +239,7 @@ def build_hud_texts(
         [
             "Policy",
             "Mode / Cam",
-            "Heading Hold [H]",
+            "Heading Hold [Shift+H]",
             "User Cmd (vx,vy,wz)",
             "Outer-Loop cmd_yaw",
             "Actual (vx,vy,wz)",
@@ -247,11 +260,11 @@ def build_hud_texts(
         ]
     )
     legend = (
-        "Keys: W/S (Up/Dn) Fwd/Bwd | A/D Strafe | Q/E (Lt/Rt) Turn | "
-        "X Stop | H Heading-Hold | T Cam | R Reset"
+        "Arrows: Fwd/Bwd & Turn | ,/.: Strafe | Enter: Stop | Shift+H: Heading | "
+        "Shift+T: Cam | Shift+R: Reset (use Shift+letter to avoid MuJoCo shortcuts)"
     )
     if full_dof:
-        legend += " | J/L Head-Yaw | I/K Head-Pitch | G Gripper"
+        legend += " | Shift+J/L: Head-Yaw | Shift+I/K: Head-Pitch | Shift+G: Gripper"
     return [
         (mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT, labels, values),
         (mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT, legend, ""),
@@ -375,9 +388,9 @@ def run_teleop(
         smooth_cmd = np.array([teleop.cmd_vx, teleop.cmd_vy, teleop.cmd_yaw], dtype=np.float32)
         heading_ctrl.reset(pelvis_heading_yaw(data.xmat[pelvis_bid]))
 
-    def step_control() -> Tuple[List[Tuple[int, int, str, str]], float, float, float, float]:
+    def step_control() -> Tuple[List[Tuple[int, int, str, str]], float, float, float, float, bool]:
         nonlocal prev_action, phase, smooth_cmd
-        vx_u, vy_u, yaw_u, hh_on, cam_on, hy, hp, grp, want_reset, want_relock = teleop.snapshot()
+        vx_u, vy_u, yaw_u, hh_on, cam_on, hy, hp, grp, want_reset, want_relock, hud_dirty = teleop.snapshot()
         if want_reset:
             reset_sim()
 
@@ -445,7 +458,7 @@ def run_teleop(
             pos_xyz=data.qpos[:3],
             pitch_deg=pitch_deg,
         )
-        return texts, pitch_deg, tilt_deg, math.degrees(yaw_after), math.degrees(yaw_err_after)
+        return texts, pitch_deg, tilt_deg, math.degrees(yaw_after), math.degrees(yaw_err_after), hud_dirty
 
     if headless or record_path is not None:
         n_steps = int(round(duration / CTRL_DT))
@@ -460,7 +473,7 @@ def run_teleop(
         yaw_err_deg = 0.0
 
         for idx in range(n_steps):
-            _, pitch_deg, tilt_deg, yaw_deg, yaw_err_deg = step_control()
+            _, pitch_deg, tilt_deg, yaw_deg, yaw_err_deg, _ = step_control()
             assert np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel)), "Non-finite state!"
             pitches.append(pitch_deg)
             max_tilt = max(max_tilt, tilt_deg)
@@ -507,30 +520,40 @@ def run_teleop(
     from mujoco import viewer
 
     print(f"Launching interactive teleop: policy={policy_label}, heading_hold={heading_hold}, full_dof={full_dof}")
-    print("Controls: W/S (or Up/Down) vx | A/D vy | Q/E (or Left/Right) yaw | X stop | H heading-hold | T cam | R reset")
+    print("Controls: Arrows (Fwd/Bwd & Turn) | ,/. Strafe | Enter Stop | Shift+W/S/A/D/Q/E/X | Shift+H Heading | Shift+T Cam | Shift+R Reset")
+    print("Note: use Shift + letter keys (or Arrows/,/./Enter) so MuJoCo viewer shortcuts (W/S/T/R/H/J/L/I) are not triggered.")
     if full_dof:
-        print("Full-DOF: J/L head yaw | I/K head pitch | G toggle gripper")
+        print("Full-DOF: Shift+J/L head yaw | Shift+I/K head pitch | Shift+G toggle gripper")
 
+    step_dt = CTRL_DT / max(speed, 1e-3)
     with viewer.launch_passive(model, data, key_callback=teleop.handle_key) as v:
         v.cam.lookat[:] = [0.0, 0.0, 0.90]
         v.cam.distance = 2.9
         v.cam.azimuth = 135.0
         v.cam.elevation = -12.0
         last_sim_t = float(data.time)
+        next_wall_t = time.perf_counter()
+        ctrl_idx = 0
         while v.is_running():
-            t0 = time.perf_counter()
             if float(data.time) < last_sim_t - 1e-9:
                 reset_sim()
-            texts, _, _, _, _ = step_control()
+            texts, _, _, _, _, hud_dirty = step_control()
             last_sim_t = float(data.time)
             with teleop._lock:
                 cam_on = teleop.track_camera
             if cam_on:
                 v.cam.lookat[0] = float(data.qpos[0])
                 v.cam.lookat[1] = float(data.qpos[1])
-            v.set_texts(texts)
+            # Throttle native HUD overlay updates to ~10 Hz (or immediately on keypress) to keep viewer fast.
+            if hud_dirty or (ctrl_idx % 5 == 0):
+                v.set_texts(texts)
             v.sync()
-            rem = (CTRL_DT / max(speed, 1e-3)) - (time.perf_counter() - t0)
+            ctrl_idx += 1
+            next_wall_t += step_dt
+            now = time.perf_counter()
+            if now - next_wall_t > 0.2:
+                next_wall_t = now
+            rem = next_wall_t - now
             if rem > 0:
                 time.sleep(rem)
     return {}

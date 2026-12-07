@@ -143,7 +143,7 @@ Training uses **MuJoCo Playground (`MjxEnv`)**, **MJX (`impl="jax"`)**, and **Br
 | **Default Stance (`Q_DEFAULT`)** | `hip_roll = 0.0`, `ankle_roll = 0.0` (`~8 mm` boot-box gap) | `hip_roll = ±0.03 rad`, flat-sole `ankle_roll = ∓0.03 rad` (`~0.286 m` stance, `~7 cm` clean boot-box clearance) |
 | **Reward Shaping** | Baseline posture (`upright = -3.0`, `ang_xy = -0.15`), `track_ang = 1.2 / 0.25`, simple Euclidean `foot_sep`, no arm swing reference | Anti-toe-in `hip_yaw_reg` (`-0.8` gated by turn), heading-frame lateral `foot_sep` guardrail, `upright = -5.0` around `+0.6°`, sharper `track_ang = 2.0 / 0.15`, contralateral `arm_swing = 0.8` |
 | **GPU Scaling & Lifecycle** | Colab T4 (`4096` envs, `40M–80M` steps) | Auto-scales **`16384` envs on L4/A100 (`24+ GB`)** / `8192` on T4 (`15 GB`), extendable `TOTAL_TIMESTEPS = 150_000_000`, global-step Drive resume, `AUTO_DISCONNECT` |
-| **Included Pretrained Policy** | `pretrained/gundam_v3_walk_17act.npz` (`~70.8M` steps) | `pretrained/gundam_v4_walk_17act.npz` (`~104.9M` steps; default for `scripts/teleop_walk.py`) |
+| **Included Pretrained Policy** | `pretrained/gundam_v3_walk_17act.npz` (`~70.8M` steps) | `pretrained/gundam_v4_walk_17act.npz` (`~152.0M` steps; default for `scripts/teleop_walk.py`) |
 
 Launch `v4` directly in Colab:
 `https://colab.research.google.com/github/yzhao334/Gundam_Sim/blob/main/notebooks/train_walk_mjx_v4.ipynb`

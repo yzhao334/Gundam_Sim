@@ -62,7 +62,8 @@ gundam_sim/
 │   ├── demo_rl_walk.gif                 # Inline README RL v4 walking preview (384x288)
 │   ├── demo_rl_walk.mp4                 # H.264 RL v4 walking video (768x576 @ 30 fps)
 │   ├── demo_rl_teleop.gif               # Inline README feedback interactive teleop preview (384x288)
-│   └── demo_rl_teleop.mp4               # H.264 feedback interactive teleop video (768x576 @ 30 fps)
+│   ├── demo_rl_teleop.mp4               # H.264 feedback interactive teleop video (768x576 @ 30 fps)
+│   └── v4_training_curve.png            # v4 PPO training curve (reward & episode length to 152.0M steps)
 ├── gundam_rl/
 │   ├── __init__.py                      # RL package exports
 │   ├── compat.py                        # JAX >= 0.11 / Brax compatibility shim
@@ -147,6 +148,12 @@ Training uses **MuJoCo Playground (`MjxEnv`)**, **MJX (`impl="jax"`)**, and **Br
 
 Launch `v4` directly in Colab:
 `https://colab.research.google.com/github/yzhao334/Gundam_Sim/blob/main/notebooks/train_walk_mjx_v4.ipynb`
+
+### `v4` Training Curve (`152.0M` Steps)
+
+![RX-78 Gundam v4 RL Training Curve](docs/v4_training_curve.png)
+
+*From-scratch `v4` PPO run (`gundam_v4b_scratch_17act`) reaching **`8919.5 ± 683.7`** episode reward and **`1000.0 / 1000`** mean episode length across the final 5 evaluations (`131.1M`–`152.0M` steps).*
 
 ---
 

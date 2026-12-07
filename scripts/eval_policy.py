@@ -28,10 +28,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from gundam_rl.config import (
+    ACTION_SCALE,
     CTRL_DT,
     CTRL_SUBSTEPS,
     NUM_ACTIONS,
     NUM_JOINTS,
+    Q_DEFAULT,
     RL_JOINT_NAMES,
     PolicyNP,
     action_to_ctrl_np,
@@ -167,6 +169,8 @@ def evaluate(
     rl_act_arr = np.asarray(rl_act_ids, dtype=np.int32)
 
     policy = load_policy(policy_arg)
+    pol_q_default = getattr(policy, "q_default", Q_DEFAULT)
+    pol_action_scale = getattr(policy, "action_scale", ACTION_SCALE)
     cmd = np.array([cmd_vx, cmd_vy, cmd_yaw], dtype=np.float32)
     prev_action = np.zeros(NUM_ACTIONS, dtype=np.float32)
     phase = 0.0
@@ -182,9 +186,12 @@ def evaluate(
             dq_joints=data.qvel[rl_dof_arr],
             prev_action=prev_action,
             phase=phase,
+            q_default=pol_q_default,
         )
         action = np.asarray(policy(obs), dtype=np.float32)
-        data.ctrl[rl_act_arr] = action_to_ctrl_np(action)
+        data.ctrl[rl_act_arr] = action_to_ctrl_np(
+            action, q_default=pol_q_default, action_scale=pol_action_scale
+        )
         for _ in range(CTRL_SUBSTEPS):
             mujoco.mj_step(model, data)
         prev_action = action

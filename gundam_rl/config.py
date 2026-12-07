@@ -75,11 +75,11 @@ ACTION_TO_JOINT_INDICES: Tuple[int, ...] = (
 # Note: knees bend +0.17 + +0.17 = +0.34 rad; hip -0.25 & ankle -0.09 balance the heavy shins upright.
 Q_DEFAULT: np.ndarray = np.array(
     [
-        -0.25, 0.0, 0.0, 0.17, 0.17, -0.09, 0.0,   # left leg
-        -0.25, 0.0, 0.0, 0.17, 0.17, -0.09, 0.0,   # right leg
-        0.0,                                       # torso_waist_y
-        0.05, -0.20, -0.20,                        # left arm
-        0.05, -0.20, -0.20,                        # right arm
+        -0.25, 0.03, 0.0, 0.17, 0.17, -0.09, -0.03,   # left leg (natural ±0.03 rad stance clearance)
+        -0.25, -0.03, 0.0, 0.17, 0.17, -0.09, 0.03,   # right leg
+        0.0,                                           # torso_waist_y
+        0.05, -0.20, -0.20,                            # left arm
+        0.05, -0.20, -0.20,                            # right arm
     ],
     dtype=np.float32,
 )
@@ -164,6 +164,7 @@ def compute_obs_np(
     dq_joints: np.ndarray,
     prev_action: np.ndarray,
     phase: float,
+    q_default: np.ndarray = Q_DEFAULT,
 ) -> np.ndarray:
     """Construct the 70-dim observation vector matching GundamWalkEnv."""
     ang_vel_heading = pelvis_to_heading_np(np.asarray(ang_vel_local, dtype=np.float32))
@@ -176,7 +177,7 @@ def compute_obs_np(
             ang_vel_heading,
             grav_heading,
             np.asarray(cmd, dtype=np.float32),
-            (np.asarray(q_joints, dtype=np.float32) - Q_DEFAULT),
+            (np.asarray(q_joints, dtype=np.float32) - np.asarray(q_default, dtype=np.float32)),
             np.asarray(dq_joints, dtype=np.float32),
             np.asarray(prev_action, dtype=np.float32),
             phase_vec,
@@ -184,11 +185,15 @@ def compute_obs_np(
     ).astype(np.float32)
 
 
-def action_to_ctrl_np(action: np.ndarray) -> np.ndarray:
+def action_to_ctrl_np(
+    action: np.ndarray,
+    q_default: np.ndarray = Q_DEFAULT,
+    action_scale: np.ndarray = ACTION_SCALE,
+) -> np.ndarray:
     """Map 17-dim normalized policy action in [-1, 1] to 21-dim actuator position targets."""
     act = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
-    scaled = act * ACTION_SCALE
-    return Q_DEFAULT + scaled[list(ACTION_TO_JOINT_INDICES)]
+    scaled = act * np.asarray(action_scale, dtype=np.float32)
+    return np.asarray(q_default, dtype=np.float32) + scaled[list(ACTION_TO_JOINT_INDICES)]
 
 
 def _activate(x: np.ndarray, name: str) -> np.ndarray:
@@ -213,6 +218,12 @@ class PolicyNP:
         self.action_dim: int = int(meta.get("action_dim", NUM_ACTIONS))
         self.obs_mean: np.ndarray = np.asarray(data["obs_mean"], dtype=np.float32)
         self.obs_std: np.ndarray = np.maximum(np.asarray(data["obs_std"], dtype=np.float32), 1e-6)
+        self.q_default: np.ndarray = (
+            np.asarray(meta["q_default"], dtype=np.float32) if "q_default" in meta else Q_DEFAULT
+        )
+        self.action_scale: np.ndarray = (
+            np.asarray(meta["action_scale"], dtype=np.float32) if "action_scale" in meta else ACTION_SCALE
+        )
 
         num_layers = int(meta["num_layers"])
         self.layers: List[Tuple[np.ndarray, np.ndarray]] = [

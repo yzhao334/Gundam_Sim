@@ -54,10 +54,10 @@ def default_config() -> config_dict.ConfigDict:
         reward_config=config_dict.create(
             scales=config_dict.create(
                 track_lin=4.5,
-                track_ang=2.5,
-                upright=-10.0,
+                track_ang=2.0,
+                upright=-5.0,
                 vz=-0.5,
-                ang_xy=-0.35,
+                ang_xy=-0.20,
                 height=-4.0,
                 gait_ref=1.8,
                 arm_swing=0.8,
@@ -65,10 +65,10 @@ def default_config() -> config_dict.ConfigDict:
                 swing_height=2.0,
                 air_time=1.0,
                 foot_slip=-0.25,
-                foot_sep=-4.0,
+                foot_sep=-3.0,
                 stand_pose=-0.5,
                 hip_reg=-0.15,
-                hip_yaw_reg=-0.6,
+                hip_yaw_reg=-0.8,
                 arm_reg=-0.05,
                 action_rate=-0.04,
                 torque=-1e-5,
@@ -276,10 +276,10 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         lin_err = jp.sum(jp.square(lin_vel_heading[:2] - cmd[:2]))
         ang_err = jp.square(ang_vel_heading[2] - cmd[2])
         r_track_lin = sc.track_lin * jp.exp(-lin_err / 0.15)
-        r_track_ang = sc.track_ang * jp.exp(-ang_err / 0.08)
+        r_track_ang = sc.track_ang * jp.exp(-ang_err / 0.15)
 
-        # 2. Posture (slight +0.04 rad forward torso lean to prevent backward tilt), vertical velocity & height
-        r_upright = sc.upright * (jp.square(grav_heading[0] - 0.04) + jp.square(grav_heading[1]))
+        # 2. Posture (+0.01 rad slight upright trim), vertical velocity & height
+        r_upright = sc.upright * (jp.square(grav_heading[0] - 0.01) + jp.square(grav_heading[1]))
         r_vz = sc.vz * jp.square(lin_vel_heading[2])
         r_ang_xy = sc.ang_xy * jp.sum(jp.square(ang_vel_heading[:2]))
         r_height = sc.height * jp.square(data.qpos[2] - self._target_z)
@@ -355,14 +355,15 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         r_foot_pos = data.xpos[self._r_foot_body]
         foot_delta_h = _pelvis_to_heading(_quat_rotate_inv(pelvis_quat, l_foot_pos - r_foot_pos))
         lat_sep = foot_delta_h[1]
-        r_foot_sep = jp.where(lat_sep < 0.25, sc.foot_sep * (0.25 - lat_sep), jp.array(0.0, dtype=jp.float32))
+        r_foot_sep = jp.where(lat_sep < 0.24, sc.foot_sep * (0.24 - lat_sep), jp.array(0.0, dtype=jp.float32))
 
         # 4. Stand-still & smoothness penalties
         r_stand_pose = jp.where(~is_moving, sc.stand_pose * jp.sum(jp.square(q_diff)), jp.array(0.0, dtype=jp.float32))
         r_hip_reg = sc.hip_reg * jp.sum(jp.square(q_diff[self._hip_roll_idx]))
         turn_gate = jp.exp(-jp.square(cmd[2]) / 0.04)
         l_hy, r_hy = q_diff[self._hip_yaw_idx[0]], q_diff[self._hip_yaw_idx[1]]
-        r_hip_yaw_reg = sc.hip_yaw_reg * turn_gate * (jp.square(l_hy + r_hy) + 0.3 * (jp.square(l_hy) + jp.square(r_hy)))
+        toe_in_pen = jp.square(jp.maximum(0.0, -l_hy)) + jp.square(jp.maximum(0.0, r_hy))
+        r_hip_yaw_reg = sc.hip_yaw_reg * turn_gate * (jp.square(l_hy) + jp.square(r_hy) + 2.0 * toe_in_pen)
         r_arm_reg = jp.where(~is_moving, sc.arm_reg * jp.sum(jp.square(q_diff[self._arm_idx])), jp.array(0.0, dtype=jp.float32))
         r_act_rate = sc.action_rate * jp.sum(jp.square(act - info["last_act"]))
         r_torque = sc.torque * jp.sum(jp.square(data.actuator_force))

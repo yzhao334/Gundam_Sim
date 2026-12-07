@@ -68,6 +68,7 @@ def default_config() -> config_dict.ConfigDict:
                 foot_sep=-4.0,
                 stand_pose=-0.5,
                 hip_reg=-0.15,
+                hip_yaw_reg=-0.6,
                 arm_reg=-0.05,
                 action_rate=-0.04,
                 torque=-1e-5,
@@ -149,6 +150,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         self._r_foot_size = jp.asarray(self._mj_model.geom_size[self._r_foot_geom], dtype=jp.float32)
 
         self._hip_roll_idx = jp.array([1, 8], dtype=jp.int32)
+        self._hip_yaw_idx = jp.array([2, 9], dtype=jp.int32)
         self._leg_pitch_idx = jp.array([0, 3, 4, 5, 7, 10, 11, 12], dtype=jp.int32)
         self._arm_idx = jp.array([15, 16, 17, 18, 19, 20], dtype=jp.int32)
 
@@ -358,6 +360,9 @@ class GundamWalkEnv(mjx_env.MjxEnv):
         # 4. Stand-still & smoothness penalties
         r_stand_pose = jp.where(~is_moving, sc.stand_pose * jp.sum(jp.square(q_diff)), jp.array(0.0, dtype=jp.float32))
         r_hip_reg = sc.hip_reg * jp.sum(jp.square(q_diff[self._hip_roll_idx]))
+        turn_gate = jp.exp(-jp.square(cmd[2]) / 0.04)
+        l_hy, r_hy = q_diff[self._hip_yaw_idx[0]], q_diff[self._hip_yaw_idx[1]]
+        r_hip_yaw_reg = sc.hip_yaw_reg * turn_gate * (jp.square(l_hy + r_hy) + 0.3 * (jp.square(l_hy) + jp.square(r_hy)))
         r_arm_reg = jp.where(~is_moving, sc.arm_reg * jp.sum(jp.square(q_diff[self._arm_idx])), jp.array(0.0, dtype=jp.float32))
         r_act_rate = sc.action_rate * jp.sum(jp.square(act - info["last_act"]))
         r_torque = sc.torque * jp.sum(jp.square(data.actuator_force))
@@ -384,6 +389,7 @@ class GundamWalkEnv(mjx_env.MjxEnv):
             + r_foot_sep
             + r_stand_pose
             + r_hip_reg
+            + r_hip_yaw_reg
             + r_arm_reg
             + r_act_rate
             + r_torque

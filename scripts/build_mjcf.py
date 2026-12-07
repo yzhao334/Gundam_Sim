@@ -566,23 +566,92 @@ def build_rl_models(
     def ordered_children(parent_link: str) -> List[Tuple[str, str]]:
         return sorted(children_map[parent_link], key=lambda item: (priority.get(item[0], 50), item[0]))
 
+    # Precompute L/R-symmetrized inertials for RL models so left/right legs & arms match physically.
+    def _sym_eig(I_mat: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        I_mat = 0.5 * (I_mat + I_mat.T)
+        eigvals, eigvecs = np.linalg.eigh(I_mat)
+        if np.linalg.det(eigvecs) < 0:
+            eigvecs[:, 0] = -eigvecs[:, 0]
+        return eigvecs, np.maximum(eigvals, 1e-6)
+
+    def _raw_link_inertial(lname: str) -> Optional[Tuple[float, np.ndarray, np.ndarray, np.ndarray]]:
+        in_el = links[lname].find("inertial")
+        if in_el is None:
+            return None
+        mval = float(in_el.find("mass").attrib["value"]) * mass_scale
+        T_in = origin_to_tf(in_el.find("origin"))
+        inert = in_el.find("inertia").attrib
+        diag_I = np.array(
+            [
+                max(float(inert["ixx"]) * inertia_scale, 1e-6),
+                max(float(inert["iyy"]) * inertia_scale, 1e-6),
+                max(float(inert["izz"]) * inertia_scale, 1e-6),
+            ],
+            dtype=np.float64,
+        )
+        return mval, T_in[:3, 3] * length_scale, T_in[:3, :3], diag_I
+
+    R_pelvis_ref = world_tfs["rx78_Null_083_link"][:3, :3]
+    S_sagittal = np.diag([-1.0, 1.0, 1.0])  # Pelvis +X is left, -X is right
+    lr_link_pairs: List[Tuple[str, str]] = [
+        ("rx78_Null_048_link", "rx78_Null_081_link"),  # Fixed L/R shoulder armor
+        ("rx78_Null_008_link", "rx78_Null_010_link"),  # Fixed L/R beam sabers
+    ]
+    for jn, jel in sorted(joints.items()):
+        rn: Optional[str] = None
+        if jn.startswith(("lleg_", "larm_")):
+            rn = "r" + jn[1:]
+        elif jn.startswith("torso_l"):
+            rn = "torso_r" + jn[len("torso_l"):]
+        if rn and rn in joints:
+            lr_link_pairs.append((jel.find("child").attrib["link"], joints[rn].find("child").attrib["link"]))
+
+    sym_inertials: Dict[str, Tuple[float, np.ndarray, np.ndarray, np.ndarray]] = {}
+    paired_links = set()
+    for ll, rl in lr_link_pairs:
+        if ll in paired_links or rl in paired_links:
+            continue
+        raw_l, raw_r = _raw_link_inertial(ll), _raw_link_inertial(rl)
+        if raw_l is None or raw_r is None:
+            continue
+        paired_links.update((ll, rl))
+        mL, cL, RL, dL = raw_l
+        mR, cR, RR, dR = raw_r
+        R_p2L = R_pelvis_ref.T @ world_tfs[ll][:3, :3]
+        R_p2R = R_pelvis_ref.T @ world_tfs[rl][:3, :3]
+        cL_p = R_p2L @ cL
+        IL_p = R_p2L @ (RL @ np.diag(dL) @ RL.T) @ R_p2L.T
+        cR_mir = S_sagittal @ (R_p2R @ cR)
+        IR_mir = S_sagittal @ (R_p2R @ (RR @ np.diag(dR) @ RR.T) @ R_p2R.T) @ S_sagittal
+        m_avg = 0.5 * (mL + mR)
+        c_avg_p = 0.5 * (cL_p + cR_mir)
+        I_avg_p = 0.5 * (IL_p + IR_mir)
+        vecL, valL = _sym_eig(R_p2L.T @ I_avg_p @ R_p2L)
+        vecR, valR = _sym_eig(R_p2R.T @ (S_sagittal @ I_avg_p @ S_sagittal) @ R_p2R)
+        sym_inertials[ll] = (m_avg, R_p2L.T @ c_avg_p, vecL, valL)
+        sym_inertials[rl] = (m_avg, R_p2R.T @ (S_sagittal @ c_avg_p), vecR, valR)
+
+    for lname in links:
+        if lname in paired_links or lname not in world_tfs:
+            continue
+        raw = _raw_link_inertial(lname)
+        if raw is None:
+            continue
+        mval, c_l, R_l, d_l = raw
+        R_p2l = R_pelvis_ref.T @ world_tfs[lname][:3, :3]
+        c_p = R_p2l @ c_l
+        I_p = R_p2l @ (R_l @ np.diag(d_l) @ R_l.T) @ R_p2l.T
+        c_sym_p = 0.5 * (c_p + S_sagittal @ c_p)
+        I_sym_p = 0.5 * (I_p + S_sagittal @ I_p @ S_sagittal)
+        vec_sym, val_sym = _sym_eig(R_p2l.T @ I_sym_p @ R_p2l)
+        sym_inertials[lname] = (mval, R_p2l.T @ c_sym_p, vec_sym, val_sym)
+
     def extract_link_inertial(lname: str, T_in_anchor: np.ndarray) -> Tuple[float, np.ndarray, np.ndarray, np.ndarray]:
-        lel = links[lname]
-        in_el = lel.find("inertial")
-        if in_el is not None:
-            mval = float(in_el.find("mass").attrib["value"]) * mass_scale
-            T_in = origin_to_tf(in_el.find("origin"))
-            inert = in_el.find("inertia").attrib
-            diag_I = np.array(
-                [
-                    max(float(inert["ixx"]) * inertia_scale, 1e-6),
-                    max(float(inert["iyy"]) * inertia_scale, 1e-6),
-                    max(float(inert["izz"]) * inertia_scale, 1e-6),
-                ],
-                dtype=np.float64,
-            )
-            com = (T_in_anchor[:3, 3] + T_in_anchor[:3, :3] @ T_in[:3, 3]) * length_scale
-            R_tot = T_in_anchor[:3, :3] @ T_in[:3, :3]
+        sym = sym_inertials.get(lname)
+        if sym is not None:
+            mval, com_l, R_l, diag_I = sym
+            com = T_in_anchor[:3, 3] * length_scale + T_in_anchor[:3, :3] @ com_l
+            R_tot = T_in_anchor[:3, :3] @ R_l
             return mval, com, R_tot, diag_I
         return (
             0.05,

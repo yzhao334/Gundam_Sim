@@ -62,7 +62,7 @@ gundam_sim/
 │   └── mjx_env.py                       # MuJoCo Playground (MjxEnv) walking environment
 ├── notebooks/
 │   ├── train_walk_mjx.ipynb             # v3 Colab T4 PPO training notebook (from scratch)
-│   └── train_walk_mjx_v4.ipynb          # v4 Colab T4 PPO fine-tuning notebook (warm-start from v3)
+│   └── train_walk_mjx_v4.ipynb          # v4 Colab T4 PPO training notebook (from scratch, 8192 envs, optional warm-start)
 ├── pretrained/
 │   └── gundam_v3_walk_17act.npz         # Included v3 walking policy (~483 KB) for instant eval & warm-start
 └── scripts/

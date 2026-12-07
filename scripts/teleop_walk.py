@@ -12,17 +12,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-# Force headless EGL when --headless or --record is requested.
+# Force headless EGL when --headless, --record, or --record-gif is requested.
 if any(
     arg == flag or arg.startswith(flag + "=")
     for arg in sys.argv[1:]
-    for flag in ("--headless", "--record")
+    for flag in ("--headless", "--record", "--record-gif")
 ) and not os.environ.get("MUJOCO_GL"):
     os.environ["MUJOCO_GL"] = "egl"
 
 import imageio.v2 as imageio
 import mujoco
 import numpy as np
+from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -44,8 +45,8 @@ from gundam_rl.config import (
 
 EVAL_SCENE_XML = REPO_ROOT / "models" / "scene_rl_eval.xml"
 FULL_EVAL_SCENE_XML = REPO_ROOT / "models" / "scene_rl_full_eval.xml"
-LATEST_CKPT_PATH = REPO_ROOT / "checkpoints" / "policy_best.npz"
-PRETRAINED_PATH = REPO_ROOT / "pretrained" / "gundam_v3_walk_17act.npz"
+PRETRAINED_V4_PATH = REPO_ROOT / "pretrained" / "gundam_v4_walk_17act.npz"
+PRETRAINED_V3_PATH = REPO_ROOT / "pretrained" / "gundam_v3_walk_17act.npz"
 
 VX_RANGE = (-0.20, 0.85)
 VY_RANGE = (-0.20, 0.20)
@@ -298,6 +299,52 @@ def save_mp4(frames: List[np.ndarray], out_path: Path, fps: int) -> None:
     print(f"Saved MP4 {out_path} ({len(frames)} frames @ {fps} fps, {out_path.stat().st_size / 1024:.1f} KB)")
 
 
+def save_gif(frames: List[np.ndarray], out_path: Path, src_fps: int, target_fps: int = 12) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    stride = max(1, round(src_fps / target_fps))
+    sub = frames[::stride]
+    duration_ms = max(20, int(round(1000.0 * stride / src_fps)))
+    pil_frames = [
+        Image.fromarray(fr)
+        .resize((384, 288), Image.Resampling.LANCZOS)
+        .quantize(colors=64, method=Image.Quantize.MEDIANCUT)
+        for fr in sub
+    ]
+    pil_frames[0].save(
+        out_path, save_all=True, append_images=pil_frames[1:], duration=duration_ms, loop=0, optimize=True
+    )
+    print(f"Saved GIF {out_path} ({len(pil_frames)} frames, {out_path.stat().st_size / 1024:.1f} KB)")
+
+
+def demo_sequence_targets(t: float) -> Tuple[float, float, float, float, float, float, str]:
+    """Scripted showcase sequence (vx, vy, yaw, head_yaw, head_pitch, gripper, label)."""
+    if t < 2.5:
+        return 0.55, 0.0, 0.0, 0.0, 0.0, 0.85, "Fwd Straight (Heading-Hold)"
+    if t < 4.5:
+        return 0.35, 0.0, 0.45, 0.55, 0.0, 0.85, "Turn Left + Look Left"
+    if t < 6.5:
+        return 0.55, 0.0, 0.0, 0.0, 0.0, 0.10, "Lock New Heading + Open Hands"
+    if t < 7.3:
+        return 0.0, -0.12, 0.0, -0.35, -0.10, 0.10, "Strafe Right + Head Pitch"
+    return 0.0, 0.0, 0.0, 0.0, 0.0, 0.85, "Stop + Close Hands"
+
+
+def overlay_hud_on_frame(frame: np.ndarray, hud_lines: List[str]) -> np.ndarray:
+    """Draw a compact semi-transparent telemetry overlay on a rendered offscreen frame."""
+    img = Image.fromarray(frame).convert("RGBA")
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    pad = 10
+    line_h = 16
+    box_w = min(img.width - 20, 440)
+    box_h = pad * 2 + line_h * len(hud_lines)
+    draw.rectangle([10, 10, 10 + box_w, 10 + box_h], fill=(10, 15, 25, 175), outline=(80, 180, 255, 220))
+    for i, text in enumerate(hud_lines):
+        color = (120, 230, 255, 255) if i == 0 else (240, 245, 250, 255)
+        draw.text((18, 16 + i * line_h), text, fill=color)
+    return np.asarray(Image.alpha_composite(img, overlay).convert("RGB"))
+
+
 def run_teleop(
     policy_path: Path,
     cmd_vx: float,
@@ -313,6 +360,8 @@ def run_teleop(
     headless: bool,
     duration: float,
     record_path: Optional[Path],
+    record_gif_path: Optional[Path],
+    demo_sequence: bool,
     fps: int,
     width: int,
     height: int,
@@ -388,9 +437,12 @@ def run_teleop(
         smooth_cmd = np.array([teleop.cmd_vx, teleop.cmd_vy, teleop.cmd_yaw], dtype=np.float32)
         heading_ctrl.reset(pelvis_heading_yaw(data.xmat[pelvis_bid]))
 
-    def step_control() -> Tuple[List[Tuple[int, int, str, str]], float, float, float, float, bool]:
+    def step_control() -> Tuple[List[Tuple[int, int, str, str]], float, float, float, float, bool, List[str]]:
         nonlocal prev_action, phase, smooth_cmd
         vx_u, vy_u, yaw_u, hh_on, cam_on, hy, hp, grp, want_reset, want_relock, hud_dirty = teleop.snapshot()
+        seq_label = "Direct Command"
+        if demo_sequence:
+            vx_u, vy_u, yaw_u, hy, hp, grp, seq_label = demo_sequence_targets(float(data.time))
         if want_reset:
             reset_sim()
 
@@ -399,8 +451,8 @@ def run_teleop(
         if want_relock:
             heading_ctrl.reset(cur_yaw)
 
-        # Smooth keyboard transitions slightly while keeping headless initial CLI cmds crisp.
-        alpha = 1.0 if headless else 0.25
+        # Smooth interactive keyboard & demo-sequence transitions cleanly; keep fixed headless CLI cmds crisp.
+        alpha = 0.25 if (not headless or demo_sequence) else 1.0
         target_cmd = np.array([vx_u, vy_u, yaw_u], dtype=np.float32)
         smooth_cmd = smooth_cmd + alpha * (target_cmd - smooth_cmd)
 
@@ -458,11 +510,19 @@ def run_teleop(
             pos_xyz=data.qpos[:3],
             pitch_deg=pitch_deg,
         )
-        return texts, pitch_deg, tilt_deg, math.degrees(yaw_after), math.degrees(yaw_err_after), hud_dirty
+        hud_lines = [
+            f"Feedback Teleop | {seq_label}" if demo_sequence else f"Feedback Teleop | {policy_label}",
+            f"Heading Hold: {'ON' if hh_on else 'OFF'} | User Cmd: ({smooth_cmd[0]:+.2f}, {smooth_cmd[1]:+.2f}, {smooth_cmd[2]:+.2f})",
+            f"Outer-Loop cmd_yaw: {eff_yaw:+.3f} rad/s | Act: ({v_h[0]:+.2f}, {v_h[1]:+.2f}, {wz_after:+.2f})",
+            f"Yaw: {math.degrees(yaw_after):+6.1f} / Target: {math.degrees(heading_ctrl.target_yaw):+6.1f} (err {math.degrees(yaw_err_after):+5.1f} deg)",
+            f"Pos: ({data.qpos[0]:+.2f}, {data.qpos[1]:+.2f}, {data.qpos[2]:.2f}) m | Pitch: {pitch_deg:+.1f} deg",
+        ]
+        return texts, pitch_deg, tilt_deg, math.degrees(yaw_after), math.degrees(yaw_err_after), hud_dirty, hud_lines
 
-    if headless or record_path is not None:
+    if headless or record_path is not None or record_gif_path is not None:
         n_steps = int(round(duration / CTRL_DT))
-        renderer = mujoco.Renderer(model, height=height, width=width) if record_path is not None else None
+        recording = record_path is not None or record_gif_path is not None
+        renderer = mujoco.Renderer(model, height=height, width=width) if recording else None
         frames: List[np.ndarray] = []
         frame_sim_dt = speed / max(fps, 1)
         next_frame_t = 0.0
@@ -473,7 +533,7 @@ def run_teleop(
         yaw_err_deg = 0.0
 
         for idx in range(n_steps):
-            _, pitch_deg, tilt_deg, yaw_deg, yaw_err_deg, _ = step_control()
+            _, pitch_deg, tilt_deg, yaw_deg, yaw_err_deg, _, hud_lines = step_control()
             assert np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel)), "Non-finite state!"
             pitches.append(pitch_deg)
             max_tilt = max(max_tilt, tilt_deg)
@@ -481,7 +541,7 @@ def run_teleop(
                 fell_t = float(data.time)
             if renderer is not None and data.time >= next_frame_t - 1e-9:
                 renderer.update_scene(data, camera=make_tracking_cam(data.qpos[:3]))
-                frames.append(renderer.render())
+                frames.append(overlay_hud_on_frame(renderer.render(), hud_lines))
                 next_frame_t += frame_sim_dt
             if (idx + 1) % 50 == 0:
                 print(
@@ -492,7 +552,12 @@ def run_teleop(
         if renderer is not None:
             renderer.close()
         if record_path is not None:
-            save_mp4(frames, record_path, fps=fps)
+            if record_path.suffix.lower() == ".gif":
+                save_gif(frames, record_path, src_fps=fps)
+            else:
+                save_mp4(frames, record_path, fps=fps)
+        if record_gif_path is not None:
+            save_gif(frames, record_gif_path, src_fps=fps)
 
         mean_pitch = float(np.mean(pitches)) if pitches else 0.0
         target_yaw_deg = math.degrees(heading_ctrl.target_yaw)
@@ -537,7 +602,7 @@ def run_teleop(
         while v.is_running():
             if float(data.time) < last_sim_t - 1e-9:
                 reset_sim()
-            texts, _, _, _, _, hud_dirty = step_control()
+            texts, _, _, _, _, hud_dirty, _ = step_control()
             last_sim_t = float(data.time)
             with teleop._lock:
                 cam_on = teleop.track_camera
@@ -560,7 +625,7 @@ def run_teleop(
 
 
 def main() -> None:
-    default_policy = str(LATEST_CKPT_PATH if LATEST_CKPT_PATH.exists() else PRETRAINED_PATH)
+    default_policy = str(PRETRAINED_V4_PATH if PRETRAINED_V4_PATH.exists() else PRETRAINED_V3_PATH)
     parser = argparse.ArgumentParser(description="Interactive keyboard teleop + outer-loop heading hold in MuJoCo.")
     parser.add_argument("--policy", default=default_policy, help="Path to exported .npz policy.")
     parser.add_argument("--cmd-vx", type=float, default=0.0, help="Initial forward velocity in [-0.20, +0.85] m/s.")
@@ -570,12 +635,14 @@ def main() -> None:
     parser.add_argument("--kp-yaw", type=float, default=2.2, help="Outer-loop proportional yaw gain.")
     parser.add_argument("--ki-yaw", type=float, default=0.6, help="Outer-loop integral yaw gain.")
     parser.add_argument("--kd-yaw", type=float, default=0.15, help="Outer-loop yaw-rate damping gain.")
-    parser.add_argument("--full-dof", action="store_true", help="Use hybrid full-DOF scene (enables head/gripper keys J/L/I/K/G).")
+    parser.add_argument("--full-dof", action="store_true", help="Use hybrid full-DOF scene (enables Shift+J/L/I/K/G head/gripper controls).")
     parser.add_argument("--speed", type=float, default=1.0, help="Playback speed multiplier.")
     parser.add_argument("--track-camera", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--headless", action="store_true", help="Run offscreen (for batch verification or MP4 recording).")
+    parser.add_argument("--headless", action="store_true", help="Run offscreen (for batch verification or MP4/GIF recording).")
+    parser.add_argument("--demo-sequence", action="store_true", help="Run a scripted interactive feedback-control showcase in headless/record mode.")
     parser.add_argument("--duration", type=float, default=10.0, help="Headless duration in seconds.")
-    parser.add_argument("--record", type=Path, default=None, help="Record MP4 video to PATH.")
+    parser.add_argument("--record", type=Path, default=None, help="Record MP4/GIF video to PATH.")
+    parser.add_argument("--record-gif", type=Path, default=None, help="Also save animated GIF preview to PATH.")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--width", type=int, default=768)
     parser.add_argument("--height", type=int, default=576)
@@ -596,6 +663,8 @@ def main() -> None:
         headless=args.headless,
         duration=args.duration,
         record_path=args.record,
+        record_gif_path=args.record_gif,
+        demo_sequence=args.demo_sequence,
         fps=args.fps,
         width=args.width,
         height=args.height,
